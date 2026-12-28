@@ -10,7 +10,7 @@ What works, on Wayland desktops with Waydroid 1.6:
 - Mouse, touch, scrolling and keyboard. Escape and the mouse's side button go back
 - Apps made only for ARM, once a translator is installed
 - Android wakes up when an app opens
-- Installed apps are in the desktop's app menu, with their own icons
+- Installed apps are in the desktop's app menu, with their own icons and a small Android badge
 
 What doesn't yet: notifications, the clipboard, the settings panel, keyboard layouts other than US, and
 title bars on GNOME.
@@ -45,3 +45,6 @@ target/x86_64-unknown-linux-musl/release/apklander run com.android.calculator2
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
+
+The Android robot is reproduced or modified from work created and shared by Google and used according to terms
+described in the [Creative Commons 3.0 Attribution License](https://creativecommons.org/licenses/by/3.0/).

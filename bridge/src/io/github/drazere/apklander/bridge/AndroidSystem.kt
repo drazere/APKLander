@@ -13,7 +13,9 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager.ApplicationInfoFlags
 import android.graphics.Bitmap
+import android.graphics.BlendMode
 import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.drawable.Drawable
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -99,10 +101,37 @@ internal class AndroidSystem {
             InstalledApp(it.applicationInfo.packageName, it.label.toString(), isSystem, icon)
         }
 
+    /** An Android robot in the corner, to tell the app from a Linux app with the same name. */
+    private fun drawBadge(canvas: Canvas) {
+        val radius = ICON_SIZE * 0.22f
+        val center = ICON_SIZE - radius
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        // A gap around the badge keeps it visible on icons of any color.
+        paint.blendMode = BlendMode.CLEAR
+        canvas.drawCircle(center, center, radius * 1.14f, paint)
+        paint.blendMode = null
+        paint.color = BADGE_GREEN
+        canvas.drawCircle(center, center, radius, paint)
+
+        val head = radius * 0.62f
+        val chin = center + radius * 0.34f
+        paint.color = BADGE_DARK
+        canvas.drawArc(center - head, chin - head, center + head, chin + head, 180f, 180f, true, paint)
+        paint.strokeWidth = head * 0.14f
+        paint.strokeCap = Paint.Cap.ROUND
+        for (side in listOf(-1, 1)) {
+            canvas.drawLine(center + side * head * 0.5f, chin - head * 0.8f, center + side * head * 0.76f, chin - head * 1.28f, paint)
+        }
+        paint.color = BADGE_GREEN
+        for (side in listOf(-1, 1)) canvas.drawCircle(center + side * head * 0.44f, chin - head * 0.42f, head * 0.11f, paint)
+    }
+
     private fun draw(icon: Drawable): ByteArray {
         val bitmap = Bitmap.createBitmap(ICON_SIZE, ICON_SIZE, Bitmap.Config.ARGB_8888)
         icon.setBounds(0, 0, ICON_SIZE, ICON_SIZE)
-        icon.draw(Canvas(bitmap))
+        val canvas = Canvas(bitmap)
+        icon.draw(canvas)
+        drawBadge(canvas)
         return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
     }
 
@@ -179,6 +208,8 @@ internal class AndroidSystem {
         const val SHELL_UID = 2000
         const val INJECT_ASYNC = 0
         const val ICON_SIZE = 192 // What apps draw their icons for on the sharpest screens.
+        const val BADGE_GREEN = 0xFF3DDC84.toInt()
+        const val BADGE_DARK = 0xFF073042.toInt()
         const val NEW_TASK_FLAGS = "0x18000000" // NEW_TASK | MULTIPLE_TASK
 
         // The last five are hidden constants of DisplayManager.
