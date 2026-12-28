@@ -179,6 +179,9 @@ in
       systemd.services.waydroid-container = {
         path = [ waydroid ];
         preStart = install;
+        # Waydroid stops Android itself. If the commands it runs for that got the signal too, it would sometimes take
+        # Android for stopped and leave it running.
+        serviceConfig.KillMode = "mixed";
       };
 
       systemd.services.apklander-download = mkIf cfg.downloadAndroid {
