@@ -8,7 +8,8 @@
 //! button CODE 0|1   a Linux button code, such as 272 for the left button
 //! wheel CLICKS      scrolls down, and wheel-up scrolls up
 //! key CODE 0|1      a Linux key code, such as 30 for A
-//! mods BITS         the held modifiers: 1 Shift, 4 Ctrl, 8 Alt
+//! mods BITS [GROUP] the held modifiers: 1 Shift, 4 Ctrl, 8 Alt, 128 AltGr. And which layout, counted from 0
+//! layout NAME       the keyboard layout, such as de, or us+ru:2 for two of them
 //! sleep MS
 //! ```
 
@@ -38,12 +39,20 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
 };
 
-const KEYMAP: &str = "xkb_keymap {
-    xkb_keycodes { include \"evdev+aliases(qwerty)\" };
-    xkb_types { include \"complete\" };
-    xkb_compat { include \"complete\" };
-    xkb_symbols { include \"pc+us+inet(evdev)\" };
-};\0";
+fn set_layout(keyboard: &ZwpVirtualKeyboardV1, name: &str) -> Result<(), Box<dyn Error>> {
+    let keymap = format!(
+        r#"xkb_keymap {{
+            xkb_keycodes {{ include "evdev+aliases(qwerty)" }};
+            xkb_types {{ include "complete" }};
+            xkb_compat {{ include "complete" }};
+            xkb_symbols {{ include "pc+{name}+inet(evdev)" }};
+        }};"#
+    ) + "\0";
+    let mut file = std::fs::File::from(rustix::fs::memfd_create("keymap", rustix::fs::MemfdFlags::CLOEXEC)?);
+    file.write_all(keymap.as_bytes())?;
+    keyboard.keymap(KeymapFormat::XkbV1 as u32, file.as_fd(), keymap.len() as u32);
+    Ok(())
+}
 
 struct State;
 
@@ -57,10 +66,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let pointer = pointers.create_virtual_pointer(Some(&seat), &qh, ());
     let keyboard = keyboards.create_virtual_keyboard(&seat, &qh, ());
 
-    let keymap = rustix::fs::memfd_create("keymap", rustix::fs::MemfdFlags::CLOEXEC)?;
-    let mut keymap = std::fs::File::from(keymap);
-    keymap.write_all(KEYMAP.as_bytes())?;
-    keyboard.keymap(KeymapFormat::XkbV1 as u32, keymap.as_fd(), KEYMAP.len() as u32);
+    set_layout(&keyboard, "us")?;
     queue.roundtrip(&mut State)?;
     // Apps need a moment to notice the new devices.
     std::thread::sleep(Duration::from_millis(200));
@@ -71,6 +77,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         let line = line?;
         let mut words = line.split_whitespace();
         let Some(command) = words.next() else { continue };
+        if command == "layout" {
+            set_layout(&keyboard, words.next().ok_or("layout needs a name")?)?;
+            queue.roundtrip(&mut State)?;
+            continue;
+        }
         let numbers = words.map(str::parse).collect::<Result<Vec<u32>, _>>();
         let numbers = numbers.map_err(|e| format!("{line}: {e}"))?;
         let time = start.elapsed().as_millis() as u32;
@@ -96,6 +107,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             ("key", &[code, pressed]) => keyboard.key(time, code, pressed),
             ("mods", &[bits]) => keyboard.modifiers(bits, 0, 0, 0),
+            ("mods", &[bits, group]) => keyboard.modifiers(bits, 0, 0, group),
             ("sleep", &[ms]) => std::thread::sleep(Duration::from_millis(ms.into())),
             _ => return Err(format!("unknown command: {line}").into()),
         }

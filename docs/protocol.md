@@ -1,4 +1,4 @@
-# Bridge protocol, version 6
+# Bridge protocol, version 7
 
 How the daemon (Linux) and the bridge (Android) talk to each other.
 
@@ -29,6 +29,7 @@ How the daemon (Linux) and the bridge (Android) talk to each other.
 | 13 | Read an app file | `request: u32, install: u32 (1 to install it as well)`. The open file is attached as a file descriptor |
 | 14 | Add or remove an extra | `request: u32, extra: u32 (0 Aurora Store, 1 microG, 2 Google Play), add: u32 (0 to uninstall it)`. Google Play is part of another version of Android, so the bridge only gets the request to remove it, and then removes the updates of Google's apps |
 | 15 | Ask for the number that Google knows this Android by | `request: u32` |
+| 16 | Type a character | `window: u32, character: u32`, a Unicode code point |
 
 ## Bridge to daemon
 
@@ -48,6 +49,10 @@ How the daemon (Linux) and the bridge (Android) talk to each other.
 | 12 | Google's services | `kind: u32 (0 none, 1 microG, 2 Google's own)`. Sent before 8 |
 
 The bridge sends the list of apps with a launcher icon after connecting, and again in full whenever it changes.
+
+Android only knows the US keyboard layout, so the daemon works out what each key means with the desktop's layout.
+Characters that are on a US keyboard are sent as the key presses that type them there, and all others with message 16.
+APKLander's keyboard app, which the bridge turns on the first time, types those.
 
 An app file is an `.apk`, or a ZIP file with the parts of one app: `.xapk`, `.apks` or `.apkm`. The bridge answers with
 message 10, then 11 while it installs the app, and always ends with 9. It reads one file at a time.

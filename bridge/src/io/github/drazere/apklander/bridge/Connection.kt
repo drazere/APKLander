@@ -6,7 +6,7 @@ import android.system.OsConstants
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-internal const val PROTOCOL_VERSION = 6
+internal const val PROTOCOL_VERSION = 7
 
 /** Sends messages to the daemon. See docs/protocol.md. Only used from the main thread. */
 internal class Connection(private val fd: Int) {

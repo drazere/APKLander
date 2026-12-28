@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 async-channel = "2"
+kbvm = { version = "0.2", default-features = false, features = ["compose"] }
 rustix = { version = "1", features = ["event", "fs", "net", "process"] }
 serde = "1"
 toml_edit = "0.23"

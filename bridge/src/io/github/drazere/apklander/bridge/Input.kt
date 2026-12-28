@@ -70,12 +70,22 @@ internal class Input(private val system: AndroidSystem, private val display: Int
             KEY_PRESS -> HeldKey(now).also { heldKeys[code] = it }
             else -> heldKeys[code]?.apply { repeats++ }
         } ?: return
-        val action = if (phase == KEY_RELEASE) KeyEvent.ACTION_UP else KeyEvent.ACTION_DOWN
+        sendKey(key.start, now, if (phase == KEY_RELEASE) KeyEvent.ACTION_UP else KeyEvent.ACTION_DOWN, code, key.repeats, meta)
+    }
+
+    /** Something that no key types. APKLander's keyboard app sees it first, and types it. */
+    fun character(codePoint: Int) {
+        val now = SystemClock.uptimeMillis()
+        for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+            sendKey(now, now, action, KeyEvent.KEYCODE_UNKNOWN, scanCode = codePoint)
+        }
+    }
+
+    private fun sendKey(start: Long, now: Long, action: Int, code: Int, repeats: Int = 0, meta: Int = 0, scanCode: Int = 0) =
         system.inject(
-            KeyEvent(key.start, now, action, code, key.repeats, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD),
+            KeyEvent(start, now, action, code, repeats, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, scanCode, 0, InputDevice.SOURCE_KEYBOARD),
             display,
         )
-    }
 
     /** Android uses different actions for the first or last finger and for the ones in between. */
     private fun sendTouch(now: Long, single: Int, several: Int, index: Int) {

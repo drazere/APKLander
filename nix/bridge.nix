@@ -38,7 +38,7 @@ stdenvNoCC.mkDerivation {
   '';
   installPhase = ''
     runHook preInstall
-    install -Dm644 -t $out "$OUT"/bridge/{bridge.jar,libbridge.so} setup/{apklander.rc,google-id.sh}
+    install -Dm644 -t $out "$OUT"/bridge/{bridge.jar,libbridge.so,keyboard.apk} setup/{apklander.rc,google-id.sh}
     runHook postInstall
   '';
   # These files are for Android, so nothing in them may be changed for this system.

@@ -8,7 +8,7 @@ use crate::{
     window::{Buffer, BufferId, KeyAction, Plane, TouchPhase, WindowId},
 };
 
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 /// A generous limit for one message. File descriptors don't count.
 pub const MAX_MESSAGE: usize = 4096;
@@ -110,6 +110,11 @@ pub enum ToBridge<'a> {
         action: KeyAction,
         keycode: u32,
         meta: u32,
+    },
+    /// Type something that no key types on a US keyboard.
+    Character {
+        window: WindowId,
+        character: char,
     },
     Focus {
         window: WindowId,
@@ -258,6 +263,7 @@ impl ToBridge<'_> {
             Self::File { request, install } => out.u32(13).u32(request).u32(install.into()),
             Self::Extra { request, extra, add } => out.u32(14).u32(request).u32(extra as u32).u32(add.into()),
             Self::GoogleId { request } => out.u32(15).u32(request),
+            Self::Character { window, character } => out.u32(16).u32(window).u32(character.into()),
         };
         out.0
     }

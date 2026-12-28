@@ -152,6 +152,10 @@ testers.runNixOSTest {
         entries = "~alice/.local/share/applications/io.github.drazere.APKLander.app"
         machine.succeed(f"grep -x 'Exec=apklander run --notify com.android.calculator2' {entries}.com.android.calculator2.desktop")
 
+    with subtest("Android uses the keyboard that knows other layouts"):
+        keyboard = "io.github.drazere.apklander.keyboard/.Keyboard"
+        machine.wait_until_succeeds(f"{ANDROID} settings get secure default_input_method | grep -x {keyboard}", timeout=30)
+
     def install(file):
         return machine.succeed(alice(f"apklander install {file}")).strip()
 

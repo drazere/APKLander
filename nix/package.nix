@@ -2,6 +2,7 @@
 {
   lib,
   rustPlatform,
+  libx11,
   setup,
   panel,
   bridge,
@@ -21,6 +22,9 @@ rustPlatform.buildRustPackage {
   cargoLock.lockFile = ../Cargo.lock;
   cargoBuildFlags = [ "--package=apklander" ];
   cargoTestFlags = [ "--package=apklander" ];
+
+  # The rules for accents and the Compose key.
+  env.APKLANDER_XLOCALEDIR = "${libx11}/share/X11/locale";
 
   postInstall = ''
     install -Dm644 -t $out/lib/systemd/user data/apklander.service

@@ -8,6 +8,7 @@ What works, on Wayland desktops with Waydroid 1.6:
 
 - Several apps at once, each in its own resizable window, drawn by the GPU without copying frames
 - Mouse, touch, scrolling and keyboard. Escape and the mouse's side button go back
+- The desktop's keyboard layout, with accents, the Compose key and other alphabets
 - Apps made only for ARM, once a translator is installed
 - Installing `.apk`, `.xapk`, `.apks` and `.apkm` files with a double click, from the panel or with a command
 - Apps from Google Play without a Google account, through Aurora Store, which the panel sets up. microG as well, for apps
@@ -23,7 +24,7 @@ What works, on Wayland desktops with Waydroid 1.6:
 - A settings panel for all of that, which can also stop, reset and uninstall apps
 - Android starts at login, or when it's first needed
 
-What doesn't yet: notifications, the clipboard, keyboard layouts other than US, and title bars on GNOME.
+What doesn't yet: notifications, the clipboard, and title bars on GNOME.
 
 ## Installing apps
 

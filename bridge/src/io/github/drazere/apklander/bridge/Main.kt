@@ -68,6 +68,7 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
         log("daemon connected")
         handler.post {
             connection = Connection(fd).also { it.hello() }
+            worker.execute { settings.useKeyboard()?.let { log("can't use APKLander's keyboard: $it") } }
             listApps.run()
         }
         val packet = ByteBuffer.allocateDirect(65536)
@@ -179,6 +180,7 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
                 8 -> window.input.scroll(float, float, float, float)
                 9 -> window.input.key(int, int, int)
                 10 -> system.focus(window.displayId)
+                16 -> window.input.character(int)
                 else -> log("unknown message type $type")
             }
         }

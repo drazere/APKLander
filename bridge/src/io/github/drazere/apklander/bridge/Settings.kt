@@ -63,11 +63,21 @@ internal class Settings(private val system: AndroidSystem, private val onBadgeCh
         "$e"
     }
 
+    /** Only the first time, so that people can choose another one in Android's settings. */
+    fun useKeyboard(): String? {
+        if (KEYBOARD in Command("ime", "list", "-s").finish().output.lines()) return null
+        return run("ime", "enable", KEYBOARD) ?: run("ime", "set", KEYBOARD)
+    }
+
     fun act(action: Int, packageName: String): String? = when (action) {
         0 -> run("cmd", "activity", "force-stop", packageName)
         1 -> run("cmd", "package", "clear", packageName)
         2 -> run("cmd", "package", "uninstall", packageName)
         else -> "unknown action $action"
+    }
+
+    private companion object {
+        const val KEYBOARD = "io.github.drazere.apklander.keyboard/.Keyboard"
     }
 }
 

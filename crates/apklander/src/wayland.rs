@@ -3,7 +3,11 @@
 
 use std::{
     collections::HashMap,
-    os::fd::{AsFd, BorrowedFd},
+    fs::File,
+    os::{
+        fd::{AsFd, BorrowedFd, OwnedFd},
+        unix::fs::FileExt,
+    },
     time::{Duration, Instant},
 };
 
@@ -59,7 +63,8 @@ use wayland_protocols::{
 };
 
 use crate::{
-    Result, keys,
+    Result,
+    keyboard::Keyboard,
     window::{Backend, Buffer, BufferId, Event, KeyAction, TouchPhase, WindowId},
 };
 
@@ -118,6 +123,7 @@ struct KnownBuffer {
 
 #[derive(Default)]
 struct Input {
+    keyboard: Keyboard,
     keyboard_window: Option<WindowId>,
     repeat_speed: RepeatSpeed,
     /// The key being held, and when it repeats next.
@@ -459,9 +465,14 @@ impl State {
         if let Some(interval) = repeat_speed.interval
             && now >= at
         {
-            self.events.push(Event::Key { window, code, action: KeyAction::Repeat });
+            self.key(window, code, KeyAction::Repeat);
             self.input.repeating = Some((code, now + interval));
         }
+    }
+
+    fn key(&mut self, window: WindowId, code: u32, action: KeyAction) {
+        let keys = self.input.keyboard.key(code, action);
+        self.events.extend(keys.into_iter().map(|key| Event::Key { window, key, action }));
     }
 
     fn cancel_touches(&mut self) {
@@ -669,6 +680,15 @@ fn update<T>(device: &mut Option<T>, present: bool, get: impl FnOnce() -> T) {
     }
 }
 
+/// The file is shared with other programs, so its size may not be what it was announced as.
+fn read_layout(file: OwnedFd, size: u32) -> Result<Vec<u8>> {
+    let mut text = vec![0; size as usize];
+    File::from(file)
+        .read_exact_at(&mut text, 0)
+        .map_err(|e| format!("can't get the desktop's keyboard layout: {e}"))?;
+    Ok(text)
+}
+
 impl Dispatch<WlKeyboard, ()> for State {
     fn event(
         state: &mut Self,
@@ -679,16 +699,28 @@ impl Dispatch<WlKeyboard, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         match event {
+            wl_keyboard::Event::Keymap {
+                format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1),
+                fd,
+                size,
+            } => {
+                let layout = read_layout(fd, size).and_then(|layout| state.input.keyboard.set_layout(layout));
+                if let Err(error) = layout {
+                    eprintln!("apklander: {error}");
+                }
+            }
             wl_keyboard::Event::Enter { surface, .. } => {
                 state.input.keyboard_window = window_of(&surface);
                 if let Some(window) = state.input.keyboard_window {
-                    state.events.push(Event::KeyboardFocus { window, focused: true });
+                    state.events.push(Event::Focused { window });
                 }
             }
             wl_keyboard::Event::Leave { .. } => {
                 state.input.repeating = None;
+                let held = state.input.keyboard.release_all();
                 if let Some(window) = state.input.keyboard_window.take() {
-                    state.events.push(Event::KeyboardFocus { window, focused: false });
+                    let action = KeyAction::Release;
+                    state.events.extend(held.into_iter().map(|key| Event::Key { window, key, action }));
                 }
             }
             wl_keyboard::Event::Key { key, state: WEnum::Value(key_state), .. } => {
@@ -697,10 +729,10 @@ impl Dispatch<WlKeyboard, ()> for State {
                 {
                     let pressed = key_state == wl_keyboard::KeyState::Pressed;
                     let action = if pressed { KeyAction::Press } else { KeyAction::Release };
-                    state.events.push(Event::Key { window, code: key, action });
+                    state.key(window, key, action);
 
                     let RepeatSpeed { delay, interval } = state.input.repeat_speed;
-                    if pressed && keys::repeats(key) && interval.is_some() {
+                    if pressed && state.input.keyboard.repeats(key) && interval.is_some() {
                         state.input.repeating = Some((key, Instant::now() + delay));
                     } else if state.input.repeating.is_some_and(|(code, _)| code == key) {
                         state.input.repeating = None;
@@ -713,10 +745,8 @@ impl Dispatch<WlKeyboard, ()> for State {
                     interval: (rate > 0).then(|| Duration::from_secs(1) / rate as u32),
                 };
             }
-            wl_keyboard::Event::Modifiers { mods_locked, .. } => {
-                // These two bits are the same in every keymap in practice.
-                let (caps, num) = (mods_locked & 0x2 != 0, mods_locked & 0x10 != 0);
-                state.events.push(Event::Locks { caps, num });
+            wl_keyboard::Event::Modifiers { mods_depressed, mods_latched, mods_locked, group, .. } => {
+                state.input.keyboard.set_modifiers(mods_depressed, mods_latched, mods_locked, group);
             }
             _ => {}
         }

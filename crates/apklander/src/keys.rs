@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Turns Linux key codes into Android ones, by position on a US keyboard.
+//! Turns Linux key codes into Android ones, by position on a US keyboard, and characters into keys on one.
+
+use kbvm::{Keysym, ModifierMask, syms};
 
 /// Android's `KEYCODE_BACK`.
 pub const BACK: u32 = 4;
@@ -79,7 +81,68 @@ pub fn repeats(code: u32) -> bool {
     meta_flag(code) == 0 && !LOCKS.contains(&code)
 }
 
-/// The Android meta flags that a held key adds, for a Linux key code.
+/// The keys that type characters: the first code of each row, and what its keys type without and with Shift.
+const CHARACTERS: [(u32, &str, &str); 6] = [
+    (2, "1234567890-=", "!@#$%^&*()_+"),
+    (16, "qwertyuiop[]", "QWERTYUIOP{}"),
+    (30, "asdfghjkl;'`", "ASDFGHJKL:\"~"),
+    (43, "\\", "|"),
+    (44, "zxcvbnm,./", "ZXCVBNM<>?"),
+    (57, " ", ""),
+];
+
+/// The key that types a character on a US keyboard, and whether it needs Shift.
+pub fn for_character(character: char) -> Option<(u32, bool)> {
+    CHARACTERS.iter().find_map(|(first, plain, shifted)| {
+        let find = |row: &str| row.chars().position(|c| c == character).map(|index| first + index as u32);
+        find(plain).map(|code| (code, false)).or_else(|| find(shifted).map(|code| (code, true)))
+    })
+}
+
+/// Whether a key types a character on a US keyboard, apart from the keypad.
+pub fn is_character(code: u32) -> bool {
+    CHARACTERS.iter().any(|(first, plain, _)| (*first..first + plain.len() as u32).contains(&code))
+}
+
+/// The key that has a function on a US keyboard, wherever the layout has put that function.
+pub fn for_symbol(symbol: Keysym) -> Option<u32> {
+    if (syms::F1.0..=syms::F10.0).contains(&symbol.0) {
+        return Some(59 + symbol.0 - syms::F1.0);
+    }
+    Some(match symbol {
+        syms::Escape => 1,
+        syms::BackSpace => 14,
+        syms::Tab | syms::ISO_Left_Tab => 15,
+        syms::Return => 28,
+        syms::Control_L => 29,
+        syms::Shift_L => 42,
+        syms::Shift_R => 54,
+        syms::Alt_L | syms::Meta_L => 56,
+        syms::Caps_Lock => 58,
+        syms::Num_Lock => 69,
+        syms::Scroll_Lock => 70,
+        syms::F11 => 87,
+        syms::F12 => 88,
+        syms::Control_R => 97,
+        syms::Alt_R | syms::Meta_R => 100,
+        syms::Home => 102,
+        syms::Up => 103,
+        syms::Page_Up => 104,
+        syms::Left => 105,
+        syms::Right => 106,
+        syms::End => 107,
+        syms::Down => 108,
+        syms::Page_Down => 109,
+        syms::Insert => 110,
+        syms::Delete => 111,
+        syms::Super_L => 125,
+        syms::Super_R => 126,
+        syms::Menu => 127,
+        _ => return None,
+    })
+}
+
+/// Android's flags for a held modifier key, for a Linux key code. There is one for the key and one for its side.
 fn meta_flag(code: u32) -> u32 {
     match code {
         42 => 0x1 | 0x40,           // Left Shift
@@ -94,10 +157,26 @@ fn meta_flag(code: u32) -> u32 {
     }
 }
 
-/// The Android meta state while the given keys are held.
-pub fn meta(held: impl IntoIterator<Item = u32>, caps_lock: bool, num_lock: bool) -> u32 {
-    let locks = if caps_lock { 0x10_0000 } else { 0 } | if num_lock { 0x20_0000 } else { 0 };
-    held.into_iter().fold(locks, |state, code| state | meta_flag(code))
+/// Android's flags for Shift, if it's needed.
+pub fn shift(needed: bool) -> u32 {
+    if needed { meta_flag(42) } else { 0 }
+}
+
+/// Android's flags while a key is pressed. `modifiers` are those of XKB, which don't say which side was pressed.
+pub fn meta(code: u32, modifiers: u32) -> u32 {
+    const FLAGS: [(ModifierMask, u32); 6] = [
+        (ModifierMask::SHIFT, 0x1 | 0x40),
+        (ModifierMask::CONTROL, 0x1000 | 0x2000),
+        (ModifierMask::ALT, 0x2 | 0x10),
+        (ModifierMask::SUPER, 0x1_0000 | 0x2_0000),
+        (ModifierMask::LOCK, 0x10_0000),
+        (ModifierMask::NUM_LOCK, 0x20_0000),
+    ];
+    // Wayland only counts a modifier after its key was pressed, but Android already then.
+    FLAGS
+        .iter()
+        .filter(|(mask, _)| modifiers & mask.0 != 0)
+        .fold(meta_flag(code), |all, (_, flag)| all | flag)
 }
 
 #[cfg(test)]
@@ -132,7 +211,22 @@ mod tests {
 
     #[test]
     fn combines_modifiers() {
-        assert_eq!(meta([42, 29], false, false), 0x1 | 0x40 | 0x1000 | 0x2000);
-        assert_eq!(meta([30], true, true), 0x30_0000);
+        let (shift, control, caps, num) = (0x1, 0x4, 0x2, 0x10);
+        assert_eq!(meta(30, shift | control), 0x1 | 0x40 | 0x1000 | 0x2000);
+        assert_eq!(meta(30, caps | num), 0x30_0000);
+        assert_eq!(meta(97, 0), 0x1000 | 0x4000);
+    }
+
+    #[test]
+    fn finds_characters() {
+        assert_eq!(for_character('a'), Some((30, false)));
+        assert_eq!(for_character('?'), Some((53, true)));
+        assert_eq!(for_character('"'), Some((40, true)));
+        assert_eq!(for_character('|'), Some((43, true)));
+        assert_eq!(for_character('é'), None);
+        for code in 0..200 {
+            assert!(!is_character(code) || to_android(code).is_some(), "Linux key {code}");
+        }
+        assert!(is_character(2) && is_character(57) && !is_character(28) && !is_character(1));
     }
 }

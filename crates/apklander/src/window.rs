@@ -31,7 +31,7 @@ pub struct Plane {
 }
 
 /// Positions are in physical pixels from the window's top left corner.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// Also sent once the window is first given a size. `width` and `height` are in physical pixels.
     Resized {
@@ -47,19 +47,15 @@ pub enum Event {
         window: WindowId,
         buffer: BufferId,
     },
-    KeyboardFocus {
+    /// The window has the keyboard now.
+    Focused {
         window: WindowId,
-        focused: bool,
     },
-    /// `code` is a Linux input event code. Keys repeat at the speed set in the desktop.
+    /// Keys repeat at the speed set in the desktop. All of them are released before the window loses the focus.
     Key {
         window: WindowId,
-        code: u32,
+        key: Key,
         action: KeyAction,
-    },
-    Locks {
-        caps: bool,
-        num: bool,
     },
     PointerMoved {
         window: WindowId,
@@ -88,6 +84,15 @@ pub enum Event {
         x: f32,
         y: f32,
     },
+}
+
+/// What a key means with the desktop's keyboard layout.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Key {
+    /// One of Android's key codes, and its flags for the modifiers.
+    Code { code: u32, meta: u32 },
+    /// A character that isn't on a US keyboard. It is pressed and repeated, but never released.
+    Character(char),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

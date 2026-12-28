@@ -2,7 +2,7 @@
 //! The background service: connects apps inside Android with windows on the desktop.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     error::Error,
     os::fd::{AsFd, OwnedFd},
     path::Path,
@@ -23,7 +23,7 @@ use crate::{
     protocol::{AppAction, AppFile, DisplaySize, Extra, FromBridge, Google, RequestId, ToBridge, VERSION},
     waydroid,
     wayland::Wayland,
-    window::{Backend, Event, KeyAction, TouchPhase, WindowId},
+    window::{Backend, Event, Key, KeyAction, TouchPhase, WindowId},
 };
 
 const BUTTON_LEFT: u32 = 0x110;
@@ -82,8 +82,6 @@ struct Daemon {
     apps: HashMap<WindowId, App>,
     next_window: WindowId,
     unfrozen_at: Instant,
-    caps_lock: bool,
-    num_lock: bool,
 }
 
 /// Something Android was asked to do and hasn't answered yet.
@@ -132,7 +130,6 @@ struct App {
     resized_at: Instant,
     pointer: (f32, f32),
     mouse_down: bool,
-    held_keys: BTreeSet<u32>,
 }
 
 /// Runs until the desktop goes away. Android can stop and start again in the meantime.
@@ -168,8 +165,6 @@ pub fn run() -> Result<()> {
         apps: HashMap::new(),
         next_window: 1,
         unfrozen_at: Instant::now(),
-        caps_lock: false,
-        num_lock: false,
     };
     daemon.start_android();
     daemon.run()
@@ -709,7 +704,6 @@ impl Daemon {
             resized_at: Instant::now(),
             pointer: (0.0, 0.0),
             mouse_down: false,
-            held_keys: BTreeSet::new(),
         };
         self.apps.insert(window, app);
         self.commands.announce("AppsChanged");
@@ -882,18 +876,13 @@ impl Daemon {
                 self.send(&ToBridge::Close { window })
             }
             Event::BufferReleased { window, buffer } => self.send(&ToBridge::Release { window, buffer }),
-            Event::Locks { caps, num } => {
-                (self.caps_lock, self.num_lock) = (caps, num);
+            Event::Focused { window } => self.send(&ToBridge::Focus { window }),
+            Event::Key { window, key: Key::Code { code, meta }, action } => {
+                self.send(&ToBridge::Key { window, action, keycode: code, meta })
             }
-            Event::KeyboardFocus { window, focused: true } => self.send(&ToBridge::Focus { window }),
-            Event::KeyboardFocus { window, focused: false } => {
-                // The desktop doesn't say when these are released, so they would stay down forever.
-                let held = self.apps.get(&window).map(|app| app.held_keys.clone()).unwrap_or_default();
-                for code in held {
-                    self.key(window, code, KeyAction::Release);
-                }
+            Event::Key { window, key: Key::Character(character), .. } => {
+                self.send(&ToBridge::Character { window, character })
             }
-            Event::Key { window, code, action } => self.key(window, code, action),
             Event::PointerMoved { window, x, y } => {
                 let Some(app) = self.apps.get_mut(&window) else {
                     return;
@@ -947,21 +936,5 @@ impl Daemon {
             }
             _ => {}
         }
-    }
-
-    fn key(&mut self, window: WindowId, code: u32, action: KeyAction) {
-        let Some(app) = self.apps.get_mut(&window) else {
-            return;
-        };
-        if action == KeyAction::Release {
-            app.held_keys.remove(&code);
-        } else {
-            app.held_keys.insert(code);
-        }
-        let Some(keycode) = keys::to_android(code) else {
-            return;
-        };
-        let meta = keys::meta(app.held_keys.iter().copied(), self.caps_lock, self.num_lock);
-        self.send(&ToBridge::Key { window, action, keycode, meta })
     }
 }
