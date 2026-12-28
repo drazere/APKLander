@@ -5,7 +5,7 @@ import android.hardware.HardwareBuffer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-internal const val PROTOCOL_VERSION = 2
+internal const val PROTOCOL_VERSION = 3
 
 /** Sends messages to the daemon. See docs/protocol.md. Only used from the main thread. */
 internal class Connection(private val fd: Int) {
@@ -29,6 +29,10 @@ internal class Connection(private val fd: Int) {
     }
 
     fun appsListed() = send(8) {}
+
+    fun done(request: Int, error: String?) = send(9) {
+        putInt(request).putInt(if (error == null) 1 else 0).putText(error.orEmpty())
+    }
 
     private fun send(type: Int, file: ByteArray? = null, fields: ByteBuffer.() -> Unit) {
         buffer.clear()

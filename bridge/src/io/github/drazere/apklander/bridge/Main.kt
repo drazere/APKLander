@@ -38,12 +38,14 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
     private val windows = HashMap<Int, AppWindow>()
     private var connection: Connection? = null
 
-    /** One thread, so that lists are sent in the order they were made. */
-    private val appLister = Executors.newSingleThreadExecutor()
+    /** For slow work. One thread, so that everything happens in the order it was asked for. */
+    private val worker = Executors.newSingleThreadExecutor()
+    private val settings = Settings(system) { handler.post(listApps) }
 
     init {
         system.onTaskRemoved { closeEndedWindowsSoon() }
         system.onAppsChanged(handler) {
+            worker.execute { settings.updateFirewall()?.let { log("can't update the firewall: $it") } }
             handler.removeCallbacks(listApps)
             // Installing an app reports several changes in a row.
             handler.postDelayed(listApps, APPS_DELAY_MS)
@@ -57,7 +59,7 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
             connection = Connection(fd).also { it.hello() }
             listApps.run()
         }
-        val packet = ByteBuffer.allocateDirect(4096)
+        val packet = ByteBuffer.allocateDirect(65536)
         while (true) {
             packet.clear()
             val length = Native.receive(fd, packet)
@@ -84,7 +86,7 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
     /** Sends the whole list each time. The daemon works out what changed. */
     private val listApps = Runnable {
         val connection = connection ?: return@Runnable
-        appLister.execute {
+        worker.execute {
             val apps = try {
                 system.installedApps()
             } catch (e: Exception) {
@@ -107,7 +109,19 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
             return
         }
         val id = message.int
-        if (type == 2) return open(connection, id, message)
+        when (type) {
+            2 -> return open(connection, id, message)
+            11 -> {
+                val key = message.text(message.int)
+                val value = message.text()
+                return work(connection, id) { settings.set(key, value) }
+            }
+            12 -> {
+                val action = message.int
+                val packageName = message.text()
+                return work(connection, id) { settings.act(action, packageName) }
+            }
+        }
         val window = windows[id] ?: return // Closed while the message was on its way.
         with(message) {
             when (type) {
@@ -124,9 +138,21 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
         }
     }
 
+    /** Does something slow and then answers the request with what went wrong, if anything. */
+    private fun work(connection: Connection, request: Int, action: () -> String?) = worker.execute {
+        val error = try {
+            action()
+        } catch (e: Exception) {
+            "$e"
+        }
+        handler.post { if (this.connection === connection) connection.done(request, error) }
+    }
+
+    private fun ByteBuffer.text(length: Int = remaining()) = String(ByteArray(length).also { get(it) })
+
     private fun open(connection: Connection, id: Int, message: ByteBuffer) {
         val (width, height, dpi) = List(3) { message.int }
-        val packageName = String(message.array(), message.position(), message.remaining())
+        val packageName = message.text()
         val label = try {
             system.label(packageName)
         } catch (_: android.content.pm.PackageManager.NameNotFoundException) {

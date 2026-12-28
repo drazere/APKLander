@@ -19,6 +19,7 @@ import android.graphics.Paint
 import android.graphics.drawable.Drawable
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.net.ConnectivityManager
 import android.os.Handler
 import android.os.PowerManager
 import android.os.Process
@@ -46,6 +47,14 @@ internal class AndroidSystem {
     private val displays = create(DisplayManager::class.java)
 
     private val launcherApps = create(LauncherApps::class.java)
+
+    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    private val replaceFirewallChain =
+        ConnectivityManager::class.java.getMethod("replaceFirewallChain", int, IntArray::class.java)
+    private val setFirewallChainEnabled =
+        ConnectivityManager::class.java.getMethod("setFirewallChainEnabled", int, Boolean::class.javaPrimitiveType)
+
+    @Volatile var iconBadge = true
 
     private val inputManagerClass = Class.forName("android.hardware.input.InputManager")
     private val inputManager = inputManagerClass.getMethod("getInstance").invoke(null)
@@ -131,7 +140,7 @@ internal class AndroidSystem {
         icon.setBounds(0, 0, ICON_SIZE, ICON_SIZE)
         val canvas = Canvas(bitmap)
         icon.draw(canvas)
-        drawBadge(canvas)
+        if (iconBadge) drawBadge(canvas)
         return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
     }
 
@@ -139,13 +148,23 @@ internal class AndroidSystem {
     fun launch(packageName: String, display: Int): String? {
         val component = context.packageManager.getLaunchIntentForPackage(packageName)?.component
             ?: return "$packageName isn't installed or has no launcher screen"
-        val process = ProcessBuilder(
+        return run(
             "cmd", "activity", "start-activity", "--display", "$display",
             "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER",
             "-f", NEW_TASK_FLAGS, "-n", component.flattenToString(),
-        ).redirectErrorStream(true).start()
-        val output = process.inputStream.bufferedReader().readText()
-        return if (process.waitFor() != 0 || "Error" in output) output.trim() else null
+        )
+    }
+
+    /** Blocks the network for these packages, or for every app if one of them is "*". Allows it for all others. */
+    fun setOffline(packages: List<String>) {
+        val installed = context.packageManager.getInstalledApplications(ApplicationInfoFlags.of(0))
+        val offline = installed.filter { "*" in packages || it.packageName in packages }
+            .map { it.uid }
+            // Android's own services share lower user IDs.
+            .filter { it >= Process.FIRST_APPLICATION_UID }
+            .distinct()
+        replaceFirewallChain.invoke(connectivity, OFFLINE_CHAIN, offline.toIntArray())
+        setFirewallChainEnabled.invoke(connectivity, OFFLINE_CHAIN, offline.isNotEmpty())
     }
 
     fun inject(event: InputEvent, display: Int) {
@@ -211,6 +230,7 @@ internal class AndroidSystem {
         const val BADGE_GREEN = 0xFF3DDC84.toInt()
         const val BADGE_DARK = 0xFF073042.toInt()
         const val NEW_TASK_FLAGS = "0x18000000" // NEW_TASK | MULTIPLE_TASK
+        const val OFFLINE_CHAIN = 7 // ConnectivityManager.FIREWALL_CHAIN_OEM_DENY_1, which Android leaves to vendors.
 
         // The last five are hidden constants of DisplayManager.
         const val DISPLAY_FLAGS = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or

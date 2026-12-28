@@ -4,17 +4,14 @@
 //! Names and icons come from the apps themselves, so nothing in them is trusted.
 
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     fs::{self, File},
     io,
-    os::{
-        fd::OwnedFd,
-        unix::fs::{FileExt, PermissionsExt},
-    },
+    os::{fd::OwnedFd, unix::fs::FileExt},
     path::{Path, PathBuf},
 };
 
-use crate::{Result, waydroid::data_home};
+use crate::{Result, files::replace_if_changed, waydroid::data_home};
 
 const MAX_ICON: u64 = 1024 * 1024;
 const MAX_LABEL: usize = 100;
@@ -28,8 +25,27 @@ pub struct Launcher {
     entries: PathBuf,
     icons: PathBuf,
     program: String,
+    apps: Apps,
     /// The apps Android has listed since the last `finish`.
-    listed: BTreeSet<String>,
+    listed: Apps,
+}
+
+type Apps = BTreeMap<String, Details>;
+
+#[derive(Clone, PartialEq)]
+struct Details {
+    name: String,
+    system: bool,
+}
+
+pub struct App {
+    pub package: String,
+    pub name: String,
+    pub icon: PathBuf,
+    /// Came with Android.
+    pub system: bool,
+    /// Is in the app menu.
+    pub shown: bool,
 }
 
 impl Launcher {
@@ -39,36 +55,77 @@ impl Launcher {
             entries: data.join("applications"),
             icons: data.join("apklander/icons"),
             program: program()?,
-            listed: BTreeSet::new(),
+            apps: Apps::new(),
+            listed: Apps::new(),
         };
         fs::create_dir_all(&launcher.entries)?;
         fs::create_dir_all(&launcher.icons)?;
         Ok(launcher)
     }
 
-    /// Adds an app or updates it. `hidden` apps aren't in the menu, but their windows still get a name and icon.
-    /// If the entry already exists, it stays hidden or visible, because the user may have changed that.
-    pub fn add(&mut self, package: &str, label: &str, hidden: bool, icon: OwnedFd) -> Result<()> {
+    /// Adds an app or updates it. Apps that came with Android start out hidden from the menu, but their windows
+    /// still get a name and icon. After that it's up to the user whether an app is in the menu.
+    pub fn add(&mut self, package: &str, label: &str, system: bool, icon: OwnedFd) -> Result<()> {
         if !is_package_name(package) {
             return Err(format!("{package:?} isn't a valid package name").into());
         }
         // Even if something below fails, an older entry still works.
-        self.listed.insert(package.to_string());
-        let icon_path = self.icons.join(format!("{package}.png"));
-        write_if_changed(&icon_path, &read_icon(icon)?)?;
-        let path = self.entries.join(app_id(package) + ".desktop");
-        let hidden = fs::read_to_string(&path).ok().and_then(|old| is_hidden(&old)).unwrap_or(hidden);
-        write_if_changed(&path, entry(package, label, hidden, &icon_path, &self.program).as_bytes())?;
-        Ok(())
+        self.listed.insert(package.into(), Details { name: clean_name(label, package), system });
+        replace_if_changed(&self.icon(package), &read_icon(icon)?)?;
+        let shown = self.is_shown(package).unwrap_or(!system);
+        self.write_entry(package, clean_name(label, package), shown)
     }
 
     /// Android has listed every app, so entries of any others are removed.
     pub fn finish(&mut self) -> Result<()> {
-        let listed = std::mem::take(&mut self.listed);
-        remove_others(&self.entries, &app_id(""), ".desktop", &listed)?;
-        remove_others(&self.icons, "", ".png", &listed)?;
+        self.apps = std::mem::take(&mut self.listed);
+        remove_others(&self.entries, &app_id(""), ".desktop", &self.apps)?;
+        remove_others(&self.icons, "", ".png", &self.apps)?;
         Ok(())
     }
+
+    pub fn apps(&self) -> impl Iterator<Item = App> {
+        self.apps.iter().map(|(package, details)| App {
+            package: package.clone(),
+            name: details.name.clone(),
+            icon: self.icon(package),
+            system: details.system,
+            shown: self.is_shown(package).unwrap_or(false),
+        })
+    }
+
+    pub fn has(&self, package: &str) -> bool {
+        self.apps.contains_key(package)
+    }
+
+    pub fn show(&mut self, package: &str, shown: bool) -> Result<()> {
+        let details = self.apps.get(package).ok_or_else(|| format!("{package} isn't installed"))?;
+        self.write_entry(package, details.name.clone(), shown)
+    }
+
+    fn write_entry(&self, package: &str, name: String, shown: bool) -> Result<()> {
+        let entry = entry(package, &name, !shown, &self.icon(package), &self.program);
+        Ok(replace_if_changed(&self.entry(package), entry.as_bytes())?)
+    }
+
+    fn is_shown(&self, package: &str) -> Option<bool> {
+        fs::read_to_string(self.entry(package)).ok().and_then(|entry| is_hidden(&entry)).map(|hidden| !hidden)
+    }
+
+    fn entry(&self, package: &str) -> PathBuf {
+        self.entries.join(app_id(package) + ".desktop")
+    }
+
+    fn icon(&self, package: &str) -> PathBuf {
+        self.icons.join(format!("{package}.png"))
+    }
+}
+
+/// Apps choose their own names. A line break in one could add another line to a menu entry.
+fn clean_name(label: &str, package: &str) -> String {
+    let name: String = label.chars().filter(|c| !c.is_control()).take(MAX_LABEL).collect();
+    let name = name.trim();
+    if name.is_empty() { package.into() } else { name.into() }
 }
 
 /// How menu entries start this program: by name if that finds it, because the name survives updates.
@@ -84,7 +141,7 @@ fn program() -> Result<String> {
     Ok(path.to_str().ok_or("this program's path isn't valid text")?.into())
 }
 
-fn is_package_name(name: &str) -> bool {
+pub fn is_package_name(name: &str) -> bool {
     name.len() <= 200
         && name.contains('.')
         && name.split('.').all(|part| {
@@ -108,17 +165,11 @@ fn read_icon(icon: OwnedFd) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-fn entry(package: &str, label: &str, hidden: bool, icon: &Path, program: &str) -> String {
-    // A line break in a name could otherwise add its own Exec line.
-    let label: String = label.chars().filter(|c| !c.is_control()).take(MAX_LABEL).collect();
-    let label = match label.trim() {
-        "" => package,
-        label => label,
-    };
+fn entry(package: &str, name: &str, hidden: bool, icon: &Path, program: &str) -> String {
     format!(
         "[Desktop Entry]\nType=Application\nName={}\nIcon={}\nExec={} run --notify {package}\n\
          StartupNotify=true\nStartupWMClass={}\nCategories=X-APKLander;\nNoDisplay={hidden}\n",
-        escape(label),
+        escape(name),
         escape(&icon.to_string_lossy()),
         escape(&quote(program)),
         app_id(package),
@@ -151,21 +202,8 @@ fn quote(argument: &str) -> String {
     quoted + "\""
 }
 
-/// Replaces the file in one step, so that nobody sees half of it. Desktops reload changed entries, so files
-/// that are already right are left alone.
-fn write_if_changed(path: &Path, contents: &[u8]) -> io::Result<()> {
-    if fs::read(path).is_ok_and(|old| old == contents) {
-        return Ok(());
-    }
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".new");
-    fs::write(&temporary, contents)?;
-    fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644))?;
-    fs::rename(&temporary, path)
-}
-
 /// Removes files named `prefix`, package, `suffix`, unless the package is one of `keep`.
-fn remove_others(folder: &Path, prefix: &str, suffix: &str, keep: &BTreeSet<String>) -> io::Result<()> {
+fn remove_others(folder: &Path, prefix: &str, suffix: &str, keep: &Apps) -> io::Result<()> {
     for file in fs::read_dir(folder)? {
         let file = file?;
         let name = file.file_name();
@@ -173,7 +211,7 @@ fn remove_others(folder: &Path, prefix: &str, suffix: &str, keep: &BTreeSet<Stri
             .to_str()
             .and_then(|name| name.strip_prefix(prefix))
             .and_then(|name| name.strip_suffix(suffix));
-        if package.is_some_and(|package| is_package_name(package) && !keep.contains(package)) {
+        if package.is_some_and(|package| is_package_name(package) && !keep.contains_key(package)) {
             fs::remove_file(file.path())?;
         }
     }
@@ -201,7 +239,8 @@ mod tests {
 
     #[test]
     fn a_name_cannot_add_lines_or_escapes() {
-        let entry = entry("org.example", "Nice\nExec=evil\r \\n", false, Path::new("/i.png"), "apklander");
+        let name = clean_name("Nice\nExec=evil\r \\n", "org.example");
+        let entry = entry("org.example", &name, false, Path::new("/i.png"), "apklander");
         assert!(entry.contains("\nName=NiceExec=evil \\\\n\n"), "{entry}");
         assert_eq!(entry.lines().filter(|line| line.starts_with("Exec=")).count(), 1);
         assert!(entry.contains("\nExec=apklander run --notify org.example\n"));
@@ -233,7 +272,8 @@ mod tests {
             entries: entries.clone(),
             icons: icons.clone(),
             program: "apklander".into(),
-            listed: BTreeSet::new(),
+            apps: Apps::new(),
+            listed: Apps::new(),
         };
         launcher.add("org.one", "One", false, icon(&folder, PNG)).unwrap();
         launcher.add("org.two", "Two", true, icon(&folder, PNG)).unwrap();
@@ -244,8 +284,8 @@ mod tests {
         assert_eq!((hidden(&one), hidden(&two)), (Some(false), Some(true)));
 
         // The user's choice stays, while the rest is updated.
-        let shown = fs::read_to_string(entries.join(&two)).unwrap().replace("=true\n", "=false\n");
-        fs::write(entries.join(&two), shown).unwrap();
+        launcher.show("org.two", true).unwrap();
+        assert!(launcher.show("org.three", true).is_err());
         launcher.add("org.two", "New name", true, icon(&folder, PNG)).unwrap();
         assert_eq!(hidden(&two), Some(false));
         assert!(fs::read_to_string(entries.join(&two)).unwrap().contains("\nName=New name\n"));

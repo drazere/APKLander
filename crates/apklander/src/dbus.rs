@@ -9,69 +9,211 @@ use std::{
 
 use async_channel::Sender;
 use rustix::event::{EventfdFlags, eventfd};
-use zbus::{blocking, fdo, interface};
+use zbus::{
+    blocking, fdo, interface,
+    object_server::SignalEmitter,
+    zvariant::{self, OwnedValue},
+};
 
-use crate::Result;
+use crate::{Result, config::Value, launcher::App, protocol::AppAction};
 
 pub const NAME: &str = "io.github.drazere.APKLander";
 const PATH: &str = "/io/github/drazere/APKLander";
 
+pub type Reply<T> = Sender<std::result::Result<T, String>>;
+
 pub enum Command {
     /// Open an app or bring it to the front, then report whether that worked. The token comes from the
     /// desktop and allows the window to take the focus.
-    Open { package: String, token: Option<String>, reply: Sender<std::result::Result<(), String>> },
+    Open {
+        package: String,
+        token: Option<String>,
+        reply: Reply<()>,
+    },
+    Settings {
+        reply: Reply<Vec<(&'static str, Value)>>,
+    },
+    Set {
+        key: String,
+        value: Value,
+        reply: Reply<()>,
+    },
+    Apps {
+        reply: Reply<Vec<AppInfo>>,
+    },
+    ShowInMenu {
+        package: String,
+        shown: bool,
+        reply: Reply<()>,
+    },
+    App {
+        package: String,
+        action: AppAction,
+        reply: Reply<()>,
+    },
+    DarkModeChanged,
+}
+
+pub struct AppInfo {
+    pub app: App,
+    pub is_open: bool,
+    pub internet: bool,
 }
 
 /// Commands from D-Bus, for the daemon's main loop.
 pub struct Commands {
     receiver: mpsc::Receiver<Command>,
+    queue: Queue,
+    connection: blocking::Connection,
+}
+
+/// Hands commands to the main loop from any thread.
+#[derive(Clone)]
+pub struct Queue {
+    sender: mpsc::Sender<Command>,
     wake: Arc<OwnedFd>,
-    _connection: blocking::Connection,
+}
+
+impl Queue {
+    pub fn push(&self, command: Command) -> Option<()> {
+        self.sender.send(command).ok()?;
+        rustix::io::write(&self.wake, &1u64.to_ne_bytes()).ok()?;
+        Some(())
+    }
 }
 
 impl Commands {
     pub fn take(&self) -> Vec<Command> {
         // Only resets the wake-up. It fails if there was none, which is fine.
-        let _ = rustix::io::read(&self.wake, &mut [0; 8]);
+        let _ = rustix::io::read(&self.queue.wake, &mut [0; 8]);
         self.receiver.try_iter().collect()
+    }
+
+    pub fn queue(&self) -> Queue {
+        self.queue.clone()
+    }
+
+    /// Tells the panel that `Settings` or `Apps` would now give another answer.
+    pub fn announce(&self, signal: &str) {
+        if let Err(error) = self.connection.emit_signal(None::<&str>, PATH, NAME, signal, &()) {
+            eprintln!("apklander: can't send {signal}: {error}");
+        }
     }
 }
 
 impl AsFd for Commands {
     fn as_fd(&self) -> BorrowedFd<'_> {
-        self.wake.as_fd()
+        self.queue.wake.as_fd()
     }
 }
 
-struct Service {
-    sender: mpsc::Sender<Command>,
-    wake: Arc<OwnedFd>,
+struct Service(Queue);
+
+impl Service {
+    async fn ask<T>(&self, command: impl FnOnce(Reply<T>) -> Command) -> fdo::Result<T> {
+        let stopping = || fdo::Error::Failed("the daemon is stopping".into());
+        let (reply, result) = async_channel::bounded(1);
+        self.0.push(command(reply)).ok_or_else(stopping)?;
+        result.recv().await.map_err(|_| stopping())?.map_err(fdo::Error::Failed)
+    }
 }
+
+type Dictionary = HashMap<&'static str, zvariant::Value<'static>>;
 
 #[interface(name = "io.github.drazere.APKLander")]
 impl Service {
     /// Opens an app, given its package name. The token is an XDG activation token, or empty.
     async fn open(&self, package: String, token: String) -> fdo::Result<()> {
-        let (reply, result) = async_channel::bounded(1);
-        let stopping = || fdo::Error::Failed("the daemon is stopping".into());
         let token = Some(token).filter(|token| !token.is_empty());
-        self.sender.send(Command::Open { package, token, reply }).map_err(|_| stopping())?;
-        rustix::io::write(&self.wake, &1u64.to_ne_bytes()).map_err(|_| stopping())?;
-        result.recv().await.map_err(|_| stopping())?.map_err(fdo::Error::Failed)
+        self.ask(|reply| Command::Open { package, token, reply }).await
     }
+
+    /// All settings that aren't about a single app.
+    async fn settings(&self) -> fdo::Result<Dictionary> {
+        let settings = self.ask(|reply| Command::Settings { reply }).await?;
+        Ok(settings.into_iter().map(|(key, value)| (key, to_dbus(value))).collect())
+    }
+
+    /// Changes a setting. Those of an app are called like "apps.org.example.chat.internet".
+    async fn set(&self, key: String, value: OwnedValue) -> fdo::Result<()> {
+        let value = from_dbus(&value).ok_or_else(|| fdo::Error::InvalidArgs("unsupported type".into()))?;
+        self.ask(|reply| Command::Set { key, value, reply }).await
+    }
+
+    /// The installed apps that have an icon.
+    async fn apps(&self) -> fdo::Result<Vec<Dictionary>> {
+        let apps = self.ask(|reply| Command::Apps { reply }).await?;
+        Ok(apps
+            .into_iter()
+            .map(|AppInfo { app, is_open, internet }| {
+                HashMap::from([
+                    ("package", app.package.into()),
+                    ("name", app.name.into()),
+                    ("icon", app.icon.to_string_lossy().into_owned().into()),
+                    ("system", app.system.into()),
+                    ("shown", app.shown.into()),
+                    ("open", is_open.into()),
+                    ("internet", internet.into()),
+                ])
+            })
+            .collect())
+    }
+
+    /// Shows an app in the desktop's app menu, or hides it.
+    async fn show_in_menu(&self, package: String, shown: bool) -> fdo::Result<()> {
+        self.ask(|reply| Command::ShowInMenu { package, shown, reply }).await
+    }
+
+    /// Ends an app, including anything it does in the background.
+    async fn stop(&self, package: String) -> fdo::Result<()> {
+        self.ask(|reply| Command::App { package, action: AppAction::Stop, reply }).await
+    }
+
+    /// Deletes everything an app has saved, as if it was just installed.
+    async fn clear_data(&self, package: String) -> fdo::Result<()> {
+        self.ask(|reply| Command::App { package, action: AppAction::ClearData, reply }).await
+    }
+
+    async fn uninstall(&self, package: String) -> fdo::Result<()> {
+        self.ask(|reply| Command::App { package, action: AppAction::Uninstall, reply }).await
+    }
+
+    #[zbus(signal)]
+    async fn settings_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn apps_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+}
+
+fn to_dbus(value: Value) -> zvariant::Value<'static> {
+    match value {
+        Value::Switch(on) => on.into(),
+        Value::Number(number) => number.into(),
+        Value::Text(text) => text.into_owned().into(),
+    }
+}
+
+fn from_dbus(value: &zvariant::Value) -> Option<Value> {
+    Some(match value {
+        zvariant::Value::Value(inner) => return from_dbus(inner),
+        zvariant::Value::Bool(on) => Value::Switch(*on),
+        zvariant::Value::F64(number) => Value::Number(*number),
+        zvariant::Value::I32(number) => Value::Number((*number).into()),
+        zvariant::Value::Str(text) => Value::Text(text.to_string().into()),
+        _ => return None,
+    })
 }
 
 /// Makes the daemon reachable. Fails if one is already running.
 pub fn serve() -> Result<Commands> {
     let (sender, receiver) = mpsc::channel();
     let wake = Arc::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?);
-    let connection = blocking::connection::Builder::session()?
-        .serve_at(PATH, Service { sender, wake: wake.clone() })?
-        .build()?;
+    let queue = Queue { sender, wake };
+    let connection = blocking::connection::Builder::session()?.serve_at(PATH, Service(queue.clone()))?.build()?;
     connection
         .request_name_with_flags(NAME, fdo::RequestNameFlags::DoNotQueue.into())
         .map_err(|_| "the daemon is already running")?;
-    Ok(Commands { receiver, wake, _connection: connection })
+    Ok(Commands { receiver, queue, connection })
 }
 
 /// Asks the running daemon to open an app.
@@ -98,7 +240,7 @@ pub fn notify(package: &str, error: &dyn std::fmt::Display) {
     // Some desktops show the text as HTML.
     let text = error.to_string().replace('&', "&amp;").replace('<', "&lt;");
     let title = format!("Can't open {package}");
-    let (actions, hints) = ([""; 0], HashMap::<&str, zbus::zvariant::Value>::new());
+    let (actions, hints) = ([""; 0], HashMap::<&str, zvariant::Value>::new());
     let message = ("APKLander", 0u32, "dialog-error", title, text, actions.as_slice(), hints, -1i32);
     // The error is printed as well, so nothing is lost without a notification service.
     let _ = blocking::Connection::session().and_then(|session| {

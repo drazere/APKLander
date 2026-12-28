@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Talking to Waydroid itself.
 
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 use crate::Result;
 
@@ -24,14 +24,21 @@ pub fn data_home() -> Result<PathBuf> {
 
 /// Waydroid freezes Android while none of its own windows are open. Does nothing if Android is running.
 pub fn unfreeze() -> Result<()> {
+    call("Unfreeze").map(drop)
+}
+
+pub fn freeze() -> Result<()> {
+    call("Freeze").map(drop)
+}
+
+pub fn is_frozen() -> Result<bool> {
+    let session: HashMap<String, String> = call("GetSession")?.body().deserialize()?;
+    Ok(session.get("state").is_some_and(|state| state == "FROZEN"))
+}
+
+fn call(method: &str) -> Result<zbus::Message> {
+    let interface = Some("id.waydro.ContainerManager");
     zbus::blocking::Connection::system()?
-        .call_method(
-            Some("id.waydro.Container"),
-            "/ContainerManager",
-            Some("id.waydro.ContainerManager"),
-            "Unfreeze",
-            &(),
-        )
-        .map_err(|e| format!("can't reach Waydroid: {e}"))?;
-    Ok(())
+        .call_method(Some("id.waydro.Container"), "/ContainerManager", interface, method, &())
+        .map_err(|e| format!("can't reach Waydroid: {e}").into())
 }

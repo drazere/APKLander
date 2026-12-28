@@ -3,19 +3,20 @@
 
 use std::{
     collections::{BTreeSet, HashMap},
-    os::fd::AsFd,
+    os::fd::{AsFd, OwnedFd},
     time::{Duration, Instant},
 };
 
-use async_channel::Sender;
+use rustix::fs::inotify;
 
 use crate::{
     Result,
     bridge::Bridge,
-    dbus::{self, Command, Commands},
-    keys,
+    config::{self, Config, SETTINGS, Value},
+    dbus::{self, AppInfo, Command, Commands, Reply},
+    desktop, keys,
     launcher::{self, Launcher},
-    protocol::{DisplaySize, FromBridge, ToBridge, VERSION},
+    protocol::{AppAction, DisplaySize, FromBridge, RequestId, ToBridge, VERSION},
     waydroid,
     wayland::Wayland,
     window::{Backend, Event, KeyAction, TouchPhase, WindowId},
@@ -34,6 +35,9 @@ const RESIZE_INTERVAL: Duration = Duration::from_millis(80);
 /// How often to make sure that Android isn't frozen while an app is opening.
 const UNFREEZE_INTERVAL: Duration = Duration::from_millis(250);
 
+/// How long to wait for more work before Android is frozen again, if it was only woken up to change something.
+const REFREEZE_DELAY: Duration = Duration::from_secs(2);
+
 /// Android's density at a scale of 1.
 const BASE_DPI: f64 = 160.0;
 
@@ -42,6 +46,14 @@ struct Daemon {
     bridge: Bridge,
     commands: Commands,
     launcher: Launcher,
+    config: Config,
+    config_changes: OwnedFd,
+    /// What Android's settings were last set to.
+    android: HashMap<&'static str, String>,
+    requests: HashMap<RequestId, Request>,
+    next_request: RequestId,
+    /// Set while Android is only awake for us. The time of the last sign of work.
+    woken_for_work: Option<Instant>,
     apps: HashMap<WindowId, App>,
     next_window: WindowId,
     unfrozen_at: Instant,
@@ -49,10 +61,16 @@ struct Daemon {
     num_lock: bool,
 }
 
+/// Something Android was asked to do and hasn't answered yet.
+enum Request {
+    Setting(&'static str),
+    App(Reply<()>),
+}
+
 struct App {
     package: String,
     /// Answers the `Open` command. Used once.
-    reply: Option<Sender<std::result::Result<(), String>>>,
+    reply: Option<Reply<()>>,
     /// From the desktop, to give the window the focus once it's visible.
     token: Option<String>,
     /// The app has drawn something, so the window is visible.
@@ -70,29 +88,63 @@ struct App {
 pub fn run() -> Result<()> {
     let commands = dbus::serve()?;
     let backend = Box::new(Wayland::connect()?);
+    let (config, config_changes) = load_config()?;
+    let was_frozen = waydroid::is_frozen()?;
     waydroid::unfreeze()?;
     let bridge = Bridge::connect(&waydroid::bridge_socket()?)?;
     let launcher = Launcher::new()?;
+    let queue = commands.queue();
+    desktop::on_dark_changed(move || {
+        queue.push(Command::DarkModeChanged);
+    });
     println!("apklander: ready");
-    Daemon {
+    let mut daemon = Daemon {
         backend,
         bridge,
         commands,
         launcher,
+        config,
+        config_changes,
+        android: HashMap::new(),
+        requests: HashMap::new(),
+        next_request: 1,
+        woken_for_work: was_frozen.then(Instant::now),
         apps: HashMap::new(),
         next_window: 1,
         unfrozen_at: Instant::now(),
         caps_lock: false,
         num_lock: false,
+    };
+    daemon.apply_settings()?;
+    daemon.run()
+}
+
+/// The settings, and something that becomes readable when the file changes.
+fn load_config() -> Result<(Config, OwnedFd)> {
+    let path = config::path()?;
+    let folder = path.parent().ok_or("the settings file has no folder")?;
+    std::fs::create_dir_all(folder)?;
+    let changes = inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK)?;
+    // Most programs replace files instead of writing to them, so the folder is watched.
+    let events = inotify::WatchFlags::CLOSE_WRITE | inotify::WatchFlags::MOVED_TO | inotify::WatchFlags::DELETE;
+    inotify::add_watch(&changes, folder, events)?;
+    let config = Config::load(path)?;
+    report_problems(&config);
+    Ok((config, changes))
+}
+
+fn report_problems(config: &Config) {
+    for problem in config.problems() {
+        eprintln!("apklander: settings: {problem}");
     }
-    .run()
 }
 
 impl Daemon {
     fn run(mut self) -> Result<()> {
         loop {
-            let timeout = [self.send_sizes()?, self.keep_unfrozen()?].into_iter().flatten().min();
-            let ready = self.backend.wait(&[self.bridge.as_fd(), self.commands.as_fd()], timeout)?;
+            let timeout = [self.send_sizes()?, self.keep_unfrozen()?, self.refreeze()?].into_iter().flatten().min();
+            let others = [self.bridge.as_fd(), self.commands.as_fd(), self.config_changes.as_fd()];
+            let ready = self.backend.wait(&others, timeout)?;
             for event in self.backend.take_events() {
                 self.window_event(event)?;
             }
@@ -103,14 +155,159 @@ impl Daemon {
             }
             if ready[1] {
                 for command in self.commands.take() {
-                    self.command(command);
+                    self.command(command)?;
                 }
+            }
+            if ready[2] {
+                // What changed doesn't matter, because only one file is of interest.
+                while rustix::io::read(&self.config_changes, &mut [0; 4096]).is_ok() {}
+                self.reload_config()?;
             }
         }
     }
 
-    fn command(&mut self, command: Command) {
-        let Command::Open { package, token, reply } = command;
+    fn command(&mut self, command: Command) -> Result<()> {
+        // Whoever asked may have stopped waiting, so failing to answer is fine.
+        match command {
+            Command::Open { package, token, reply } => {
+                self.open(package, token, reply);
+                // The time zone may have changed since the last time.
+                return self.apply_settings();
+            }
+            Command::Settings { reply } => {
+                let get = |key| self.config.get(key).ok().map(|value| (key, value));
+                let _ = reply.try_send(Ok(SETTINGS.iter().filter_map(|setting| get(setting.key)).collect()));
+            }
+            Command::Set { key, value, reply } => {
+                let result = self.set(&key, &value).map_err(|error| error.to_string());
+                let _ = reply.try_send(result);
+                return self.apply_settings();
+            }
+            Command::Apps { reply } => {
+                let info = |app: launcher::App| AppInfo {
+                    is_open: self.apps.values().any(|open| open.package == app.package),
+                    internet: self.config.is_on(&format!("apps.{}.internet", app.package)),
+                    app,
+                };
+                let _ = reply.try_send(Ok(self.launcher.apps().map(info).collect()));
+            }
+            Command::ShowInMenu { package, shown, reply } => {
+                let _ = reply.try_send(self.launcher.show(&package, shown).map_err(|error| error.to_string()));
+                self.commands.announce("AppsChanged");
+            }
+            Command::App { package, action, reply } => return self.act_on_app(&package, action, reply),
+            Command::DarkModeChanged => return self.apply_settings(),
+        }
+        Ok(())
+    }
+
+    fn set(&mut self, key: &str, value: &Value) -> Result<()> {
+        // The file may have been edited just now.
+        self.config = Config::load(config::path()?)?;
+        self.config.set(key, value)?;
+        self.commands.announce(if key.starts_with("apps.") { "AppsChanged" } else { "SettingsChanged" });
+        Ok(())
+    }
+
+    fn reload_config(&mut self) -> Result<()> {
+        match Config::load(config::path()?) {
+            Ok(config) if config == self.config => return Ok(()),
+            Ok(config) => self.config = config,
+            // Someone may be in the middle of editing it. The last good settings stay.
+            Err(error) => {
+                eprintln!("apklander: settings: {error}");
+                return Ok(());
+            }
+        }
+        report_problems(&self.config);
+        self.commands.announce("SettingsChanged");
+        self.commands.announce("AppsChanged");
+        self.apply_settings()
+    }
+
+    /// What Android's settings should be.
+    fn wanted_settings(&self) -> Vec<(&'static str, String)> {
+        let text = |key| self.config.get(key).map(|value| value.to_string()).unwrap_or_default();
+        let dark = match text("appearance.dark_mode").as_str() {
+            "desktop" => desktop::is_dark(),
+            other => other == "on",
+        };
+        let time_zone = match text("appearance.timezone") {
+            zone if zone == "host" => desktop::time_zone(),
+            zone => zone,
+        };
+        let blocked: Vec<_> = if self.config.is_on("network.internet") {
+            let blocked = |app: &&str| !self.config.is_on(&format!("apps.{app}.internet"));
+            self.config.apps().filter(blocked).collect()
+        } else {
+            vec!["*"]
+        };
+        vec![
+            ("dark_mode", dark.to_string()),
+            ("text_size", text("appearance.text_size")),
+            ("timezone", time_zone),
+            ("icon_badge", text("appearance.icon_badge")),
+            ("microphone", text("devices.microphone")),
+            ("camera", text("devices.camera")),
+            ("location", text("devices.location")),
+            ("offline_apps", blocked.join(" ")),
+        ]
+    }
+
+    /// Tells Android about settings that changed.
+    fn apply_settings(&mut self) -> Result<()> {
+        for (key, value) in self.wanted_settings() {
+            if self.android.get(key) == Some(&value) {
+                continue;
+            }
+            let request = self.request(Request::Setting(key))?;
+            self.bridge.send(&ToBridge::Set { request, key, value: &value })?;
+            self.android.insert(key, value);
+        }
+        Ok(())
+    }
+
+    fn act_on_app(&mut self, package: &str, action: AppAction, reply: Reply<()>) -> Result<()> {
+        if !self.launcher.has(package) {
+            let _ = reply.try_send(Err(format!("{package} isn't installed")));
+            return Ok(());
+        }
+        let request = self.request(Request::App(reply))?;
+        self.bridge.send(&ToBridge::App { request, action, package })
+    }
+
+    /// Prepares for asking Android to do something, which needs it to be awake.
+    fn request(&mut self, request: Request) -> Result<RequestId> {
+        if self.woken_for_work.is_some() || (self.apps.is_empty() && waydroid::is_frozen()?) {
+            waydroid::unfreeze()?;
+            self.woken_for_work = Some(Instant::now());
+        }
+        let id = self.next_request;
+        self.next_request = self.next_request.wrapping_add(1);
+        self.requests.insert(id, request);
+        Ok(id)
+    }
+
+    /// Freezes Android again if it was only woken up for a request. Returns when to call this again.
+    fn refreeze(&mut self) -> Result<Option<Duration>> {
+        let Some(last_work) = self.woken_for_work else {
+            return Ok(None);
+        };
+        if !self.apps.is_empty() {
+            // From here on the bridge decides, by keeping Android's screen on.
+            self.woken_for_work = None;
+            return Ok(None);
+        }
+        let wait = REFREEZE_DELAY.saturating_sub(last_work.elapsed());
+        if !self.requests.is_empty() || !wait.is_zero() {
+            return Ok(Some(wait.max(UNFREEZE_INTERVAL)));
+        }
+        self.woken_for_work = None;
+        waydroid::freeze()?;
+        Ok(None)
+    }
+
+    fn open(&mut self, package: String, token: Option<String>, reply: Reply<()>) {
         if let Some((&window, app)) = self.apps.iter_mut().find(|(_, app)| app.package == package) {
             if app.shown {
                 self.backend.activate(window, token.as_deref());
@@ -142,6 +339,7 @@ impl Daemon {
             held_keys: BTreeSet::new(),
         };
         self.apps.insert(window, app);
+        self.commands.announce("AppsChanged");
     }
 
     /// Waydroid freezes Android when Android's screen turns off. The bridge keeps it on while apps are open, but
@@ -182,6 +380,9 @@ impl Daemon {
     }
 
     fn bridge_message(&mut self, message: FromBridge) -> Result<()> {
+        if let Some(last_work) = &mut self.woken_for_work {
+            *last_work = Instant::now();
+        }
         match message {
             FromBridge::Hello { version } if version != VERSION => {
                 return Err(format!(
@@ -221,7 +422,17 @@ impl Daemon {
                 if let Err(error) = self.launcher.finish() {
                     eprintln!("apklander: can't clean up the app menu: {error}");
                 }
+                self.commands.announce("AppsChanged");
             }
+            FromBridge::Done { request, result } => match self.requests.remove(&request) {
+                Some(Request::App(reply)) => drop(reply.try_send(result)),
+                Some(Request::Setting(key)) => {
+                    if let Err(error) = result {
+                        eprintln!("apklander: Android didn't accept {key}: {error}");
+                    }
+                }
+                None => {}
+            },
         }
         Ok(())
     }
@@ -236,6 +447,7 @@ impl Daemon {
     fn close(&mut self, window: WindowId) {
         self.apps.remove(&window);
         self.backend.close(window);
+        self.commands.announce("AppsChanged");
     }
 
     fn window_event(&mut self, event: Event) -> Result<()> {

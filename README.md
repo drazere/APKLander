@@ -11,6 +11,8 @@ What works, on Wayland desktops with Waydroid 1.6:
 - Apps made only for ARM, once a translator is installed
 - Android wakes up when an app opens
 - Installed apps are in the desktop's app menu, with their own icons and a small Android badge
+- Apps follow the desktop's dark mode and this computer's time zone
+- The internet can be turned off for one app or all of them, and so can the camera, microphone and location
 
 What doesn't yet: notifications, the clipboard, the settings panel, keyboard layouts other than US, and
 title bars on GNOME.
@@ -33,6 +35,20 @@ target/x86_64-unknown-linux-musl/release/apklander run com.android.calculator2
 ```
 
 `scripts/dev/arm-translator install` adds the ARM translator to Waydroid. Read it first, because it uses root.
+
+`apklander config` lists all settings and changes them. They are in `~/.config/apklander/config.toml`, which can
+also be edited by hand. Changes apply right away:
+
+```toml
+[appearance]
+dark_mode = "desktop"
+
+[devices]
+camera = false
+
+[apps."org.videolan.vlc"]
+internet = false
+```
 
 | Folder | What it holds |
 |---|---|

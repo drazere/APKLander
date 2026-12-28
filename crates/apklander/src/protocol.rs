@@ -8,7 +8,7 @@ use crate::{
     window::{Buffer, BufferId, KeyAction, Plane, TouchPhase, WindowId},
 };
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// A generous limit for one message. File descriptors don't count.
 pub const MAX_MESSAGE: usize = 4096;
@@ -19,6 +19,16 @@ pub struct DisplaySize {
     pub width: u32,
     pub height: u32,
     pub dpi: u32,
+}
+
+/// Identifies the answer to a request.
+pub type RequestId = u32;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AppAction {
+    Stop,
+    ClearData,
+    Uninstall,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +43,8 @@ pub enum ToBridge<'a> {
     Scroll { window: WindowId, x: f32, y: f32, horizontal: f32, vertical: f32 },
     Key { window: WindowId, action: KeyAction, keycode: u32, meta: u32 },
     Focus { window: WindowId },
+    Set { request: RequestId, key: &'a str, value: &'a str },
+    App { request: RequestId, action: AppAction, package: &'a str },
 }
 
 #[derive(Debug)]
@@ -45,6 +57,7 @@ pub enum FromBridge {
     Failed { window: WindowId, message: String },
     App { system: bool, package: String, label: String, icon: OwnedFd },
     AppsListed,
+    Done { request: RequestId, result: std::result::Result<(), String> },
 }
 
 impl ToBridge<'_> {
@@ -80,6 +93,17 @@ impl ToBridge<'_> {
                 out.u32(9).u32(window).u32(action).u32(keycode).u32(meta)
             }
             Self::Focus { window } => out.u32(10).u32(window),
+            Self::Set { request, key, value } => {
+                out.u32(11).u32(request).u32(key.len() as u32).text(key).text(value)
+            }
+            Self::App { request, action, package } => {
+                let action = match action {
+                    AppAction::Stop => 0,
+                    AppAction::ClearData => 1,
+                    AppAction::Uninstall => 2,
+                };
+                out.u32(12).u32(request).u32(action).text(package)
+            }
         };
         out.0
     }
@@ -120,6 +144,10 @@ impl FromBridge {
                 Self::App { system, package: text(package), label: text(label), icon }
             }
             8 => Self::AppsListed,
+            9 => {
+                let (request, ok) = (data.u32()?, data.u32()? != 0);
+                Self::Done { request, result: if ok { Ok(()) } else { Err(data.text()) } }
+            }
             other => return Err(format!("unknown message type {other} from the bridge").into()),
         })
     }
@@ -213,6 +241,13 @@ mod tests {
         assert_eq!((buffer.width, buffer.height, buffer.modifier), (640, 480, 0x0100_0000_0000_0002));
         let planes: Vec<_> = buffer.planes.iter().map(|p| (p.offset, p.stride)).collect();
         assert_eq!(planes, [(0, 2560), (4096, 64)]);
+    }
+
+    #[test]
+    fn encodes_settings() {
+        let mut expected = words(&[11, 5, 4]);
+        expected.extend(b"zoneUTC");
+        assert_eq!(ToBridge::Set { request: 5, key: "zone", value: "UTC" }.encode(), expected);
     }
 
     #[test]

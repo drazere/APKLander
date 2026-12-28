@@ -1,4 +1,4 @@
-# Bridge protocol, version 2
+# Bridge protocol, version 3
 
 How the daemon (Linux) and the bridge (Android) talk to each other.
 
@@ -24,6 +24,8 @@ How the daemon (Linux) and the bridge (Android) talk to each other.
 | 8 | Scroll | `window: u32, x: f32, y: f32, horizontal: f32, vertical: f32`, in wheel clicks, positive is right and up |
 | 9 | Key | `window: u32, action: u32 (0 release, 1 press, 2 repeat), keycode: u32, meta: u32`, using Android's key codes and meta flags |
 | 10 | Window got keyboard focus | `window: u32` |
+| 11 | Change a setting | `request: u32, length: u32, name: str of that length, value: str` |
+| 12 | Do something with an app | `request: u32, action: u32 (0 stop, 1 clear data, 2 uninstall), package: str` |
 
 ## Bridge to daemon
 
@@ -37,8 +39,16 @@ How the daemon (Linux) and the bridge (Android) talk to each other.
 | 6 | App failed to open | `window: u32, message: str` |
 | 7 | Installed app | `system: u32 (1 if it came with Android), length: u32, package: str of that length, label: str`. The icon is attached as a file descriptor of a PNG file |
 | 8 | All installed apps were sent | |
+| 9 | Finished a request | `request: u32, ok: u32, message: str`. The message says what went wrong |
 
 The bridge sends the list of apps with a launcher icon after connecting, and again in full whenever it changes.
+
+| Setting | Values |
+|---|---|
+| `dark_mode`, `icon_badge`, `microphone`, `camera`, `location` | `true` or `false` |
+| `text_size` | A number, where `1` is normal |
+| `timezone` | A name like `Europe/Berlin` |
+| `offline_apps` | Package names separated by spaces, or `*` for all apps |
 
 A buffer is announced once and then shown many times. After a resize, the bridge announces new buffers and never shows the
 old ones again.
