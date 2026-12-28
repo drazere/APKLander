@@ -3,6 +3,7 @@ package io.github.drazere.apklander.bridge
 
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.util.Log
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -47,6 +48,11 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
     private val worker = Executors.newSingleThreadExecutor()
     private val settings = Settings(system) { handler.post(listApps) }
 
+    /** Installing can take minutes, and nothing else should wait for that. */
+    private val installer = Executors.newSingleThreadExecutor()
+    private val appFiles = AppFiles(system)
+    private var filesInWork = 0
+
     init {
         system.onTaskRemoved { closeEndedWindowsSoon() }
         system.onAppsChanged(handler) {
@@ -65,16 +71,18 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
             listApps.run()
         }
         val packet = ByteBuffer.allocateDirect(65536)
+        val attached = IntArray(1)
         while (true) {
             packet.clear()
-            val length = Native.receive(fd, packet)
+            val length = Native.receive(fd, packet, attached)
+            val file = attached[0].takeIf { it >= 0 }?.let(ParcelFileDescriptor::adoptFd)
             if (length <= 0) break
             packet.limit(length)
             val message = ByteBuffer.allocate(length).order(ByteOrder.LITTLE_ENDIAN).put(packet)
             message.flip()
             handler.post {
                 try {
-                    handle(message)
+                    handle(message, file)
                 } catch (e: Exception) {
                     log("message failed: ${e.stackTraceToString()}")
                 }
@@ -105,8 +113,10 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
         }
     }
 
-    private fun handle(message: ByteBuffer) {
-        val connection = connection ?: return
+    private fun handle(message: ByteBuffer, file: ParcelFileDescriptor?) {
+        val connection = connection
+        if (connection == null || message.getInt(0) != 13) file?.close()
+        if (connection == null) return
         val type = message.int
         if (type == 1) {
             val version = message.int
@@ -126,6 +136,7 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
                 val packageName = message.text()
                 return work(connection, id) { settings.act(action, packageName) }
             }
+            13 -> return readFile(connection, id, message.int != 0, file ?: return)
         }
         val window = windows[id] ?: return // Closed while the message was on its way.
         with(message) {
@@ -145,12 +156,38 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
 
     /** Does something slow and then answers the request with what went wrong, if anything. */
     private fun work(connection: Connection, request: Int, action: () -> String?) = worker.execute {
-        val error = try {
-            action()
-        } catch (e: Exception) {
-            "$e"
-        }
+        val error = attempt(action)
         handler.post { if (this.connection === connection) connection.done(request, error) }
+    }
+
+    private fun attempt(action: () -> String?): String? = try {
+        action()
+    } catch (e: Exception) {
+        log("failed: ${e.stackTraceToString()}")
+        "$e"
+    }
+
+    /** Describes an app file, and installs it if [install] is set. */
+    private fun readFile(connection: Connection, request: Int, install: Boolean, file: ParcelFileDescriptor) {
+        filesInWork++
+        system.keepScreenOn(true)
+        val tell = { action: Connection.() -> Unit ->
+            handler.post { if (this.connection === connection) connection.action() }
+        }
+        installer.execute {
+            val error = attempt {
+                file.use {
+                    appFiles.read(it, install, { app -> tell { described(request, app) } }) { percent ->
+                        tell { progress(request, percent) }
+                    }
+                }
+            }
+            tell { done(request, error) }
+            handler.post {
+                filesInWork--
+                allowSleep()
+            }
+        }
     }
 
     private fun ByteBuffer.text(length: Int = remaining()) = String(ByteArray(length).also { get(it) })
@@ -198,7 +235,11 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
 
     private fun close(id: Int) {
         windows.remove(id)?.close()
-        if (windows.isEmpty()) system.keepScreenOn(false)
+        allowSleep()
+    }
+
+    private fun allowSleep() {
+        if (windows.isEmpty() && filesInWork == 0) system.keepScreenOn(false)
     }
 
     private companion object {

@@ -3,6 +3,7 @@
 
 use std::{
     collections::HashMap,
+    fs::File,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
     sync::{Arc, mpsc},
 };
@@ -16,7 +17,13 @@ use zbus::{
     zvariant::{self, OwnedValue},
 };
 
-use crate::{Result, android, config::Value, launcher::App, protocol::AppAction};
+use crate::{
+    Result, android,
+    config::Value,
+    launcher::App,
+    protocol::{AppAction, AppFile, Installed},
+    waydroid,
+};
 
 pub const NAME: &str = "io.github.drazere.APKLander";
 const PATH: &str = "/io/github/drazere/APKLander";
@@ -52,6 +59,12 @@ pub enum Command {
         action: AppAction,
         reply: Reply<()>,
     },
+    /// Describe an app file, and maybe install it.
+    File {
+        file: File,
+        install: bool,
+        reply: Reply<DescribedFile>,
+    },
     StartAndroid,
     Status {
         reply: Reply<Status>,
@@ -66,6 +79,9 @@ pub enum Command {
 
 /// Whether Android is "stopped", "starting" or "running", and what went wrong if it should be running.
 pub type Status = (&'static str, String);
+
+/// An app file and its icon, which is a PNG image.
+pub type DescribedFile = (AppFile, Vec<u8>);
 
 pub struct AppInfo {
     pub app: App,
@@ -108,8 +124,16 @@ impl Commands {
 
     /// Tells the panel that `Status`, `Settings` or `Apps` would now give another answer.
     pub fn announce(&self, signal: &str) {
-        if let Err(error) = self.connection.emit_signal(None::<&str>, PATH, NAME, signal, &()) {
-            eprintln!("apklander: can't send {signal}: {error}");
+        self.signal(signal, &());
+    }
+
+    pub fn install_progress(&self, package: &str, percent: u32) {
+        self.signal("InstallProgress", &(package, percent));
+    }
+
+    fn signal(&self, name: &str, body: &(impl serde::Serialize + zvariant::DynamicType)) {
+        if let Err(error) = self.connection.emit_signal(None::<&str>, PATH, NAME, name, body) {
+            eprintln!("apklander: can't send {name}: {error}");
         }
     }
 }
@@ -132,6 +156,32 @@ impl Service {
 }
 
 type Dictionary = HashMap<&'static str, zvariant::Value<'static>>;
+
+fn open_file(path: &str) -> fdo::Result<File> {
+    let failed = |reason: String| fdo::Error::Failed(format!("Can't read {path}: {reason}"));
+    // Opening anything else, such as a pipe, could wait forever.
+    if !std::fs::metadata(path).map_err(|error| failed(error.to_string()))?.is_file() {
+        return Err(failed("it isn't a file".into()));
+    }
+    File::open(path).map_err(|error| failed(error.to_string()))
+}
+
+fn describe((file, icon): DescribedFile) -> Dictionary {
+    let installed = match file.installed {
+        Installed::No => "no",
+        Installed::Older => "older",
+        Installed::Same => "same",
+        Installed::Newer => "newer",
+    };
+    HashMap::from([
+        ("package", file.package.into()),
+        ("name", file.name.into()),
+        ("version", file.version.into()),
+        ("arm", file.arm.into()),
+        ("installed", installed.into()),
+        ("icon", icon.into()),
+    ])
+}
 
 #[interface(name = "io.github.drazere.APKLander")]
 impl Service {
@@ -188,6 +238,31 @@ impl Service {
             .collect())
     }
 
+    /// What is in an app file, without installing it: "package", "name", "version", "icon" (a PNG image), "arm"
+    /// (only made for ARM) and "installed" ("no", or an "older", the "same" or a "newer" version).
+    async fn describe_file(&self, path: String) -> fdo::Result<Dictionary> {
+        let file = open_file(&path)?;
+        self.ask(|reply| Command::File { file, install: false, reply }).await.map(describe)
+    }
+
+    /// Installs an app file, or updates the app. Answers like `DescribeFile` once that is done.
+    async fn install(&self, path: String) -> fdo::Result<Dictionary> {
+        let file = open_file(&path)?;
+        self.ask(|reply| Command::File { file, install: true, reply }).await.map(describe)
+    }
+
+    /// What Android does with the CPU: "allowed" is the number of cores it may use, "used" the computing time in
+    /// microseconds since it started, and "asleep" says that it's frozen. Empty if Android isn't running.
+    async fn cpu(&self) -> Dictionary {
+        waydroid::cpu_use().map_or_else(HashMap::new, |cpu| {
+            HashMap::from([
+                ("allowed", (cpu.allowed as u32).into()),
+                ("used", cpu.used.into()),
+                ("asleep", cpu.is_frozen.into()),
+            ])
+        })
+    }
+
     /// Shows an app in the desktop's app menu, or hides it.
     async fn show_in_menu(&self, package: String, shown: bool) -> fdo::Result<()> {
         self.ask(|reply| Command::ShowInMenu { package, shown, reply }).await
@@ -215,6 +290,10 @@ impl Service {
 
     #[zbus(signal)]
     async fn apps_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+    /// How much of an app's files Android has received.
+    #[zbus(signal)]
+    async fn install_progress(emitter: &SignalEmitter<'_>, package: &str, percent: u32) -> zbus::Result<()>;
 }
 
 fn to_dbus(value: Value) -> zvariant::Value<'static> {
@@ -253,13 +332,26 @@ const NOT_RUNNING: &str = "org.freedesktop.DBus.Error.ServiceUnknown";
 /// Instead of that, if the desktop could start the daemon but wasn't to do so.
 const NOT_STARTED: &str = "org.freedesktop.DBus.Error.NameHasNoOwner";
 
-/// Asks the daemon to open an app. The desktop starts the daemon for this if it's installed.
+/// Asks the daemon to open an app.
 pub fn open(package: &str) -> Result<()> {
     let token = std::env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default();
+    ask("Open", &(package, token)).map(drop)
+}
+
+/// Asks the daemon to install an app file. Returns the app's name and version.
+pub fn install(path: &str) -> Result<(String, String)> {
+    let answer = ask("Install", &path)?;
+    let app: HashMap<String, OwnedValue> = answer.body().deserialize()?;
+    let text = |key| app.get(key).and_then(|value| value.downcast_ref::<String>().ok()).unwrap_or_default();
+    Ok((text("name"), text("version")))
+}
+
+/// Calls a method of the daemon. The desktop starts the daemon for this if it's installed.
+fn ask(method: &str, arguments: &(impl serde::Serialize + zvariant::DynamicType)) -> Result<zbus::Message> {
     let result =
-        blocking::Connection::session()?.call_method(Some(NAME), PATH, Some(NAME), "Open", &(package, token));
+        blocking::Connection::session()?.call_method(Some(NAME), PATH, Some(NAME), method, arguments);
     match result {
-        Ok(_) => Ok(()),
+        Ok(answer) => Ok(answer),
         Err(zbus::Error::MethodError(name, message, _)) => Err(match name.as_str() {
             NOT_RUNNING => "the daemon isn't running. Start it with: apklander daemon".into(),
             _ => message.unwrap_or_else(|| name.to_string()),

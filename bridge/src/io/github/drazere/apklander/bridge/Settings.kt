@@ -2,6 +2,7 @@
 package io.github.drazere.apklander.bridge
 
 import java.io.File
+import java.io.OutputStream
 import java.util.TimeZone
 
 /** Changes Android's settings. Slow, so not for the main thread. Every function returns what went wrong, or null. */
@@ -70,12 +71,24 @@ internal class Settings(private val system: AndroidSystem, private val onBadgeCh
     }
 }
 
+/** One of Android's own commands, which is running already. */
+internal class Command(vararg command: String) {
+    class Result(val output: String, val failed: Boolean)
+
+    private val process = ProcessBuilder(*command).redirectErrorStream(true).start()
+    val input: OutputStream = process.outputStream
+
+    fun finish(): Result {
+        // Fails if the command has already ended without reading all of it.
+        runCatching { input.close() }
+        val output = process.inputStream.bufferedReader().readText().trim()
+        // Some of them say that they failed, but exit as if they hadn't.
+        return Result(output, process.waitFor() != 0 || Regex("^(Error|Fail)", RegexOption.MULTILINE) in output)
+    }
+}
+
 /** Runs one of Android's own commands. Returns its output if it failed, or null. */
 internal fun run(vararg command: String): String? {
-    val process = ProcessBuilder(*command).redirectErrorStream(true).start()
-    process.outputStream.close()
-    val output = process.inputStream.bufferedReader().readText().trim()
-    // Some of them say that they failed, but exit as if they hadn't.
-    val failed = process.waitFor() != 0 || Regex("^(Error|Fail)", RegexOption.MULTILINE) in output
-    return if (failed) output.ifEmpty { "${command.joinToString(" ")} failed" } else null
+    val result = Command(*command).finish()
+    return if (result.failed) result.output.ifEmpty { "${command.joinToString(" ")} failed" } else null
 }

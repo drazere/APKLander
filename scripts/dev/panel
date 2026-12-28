@@ -37,12 +37,12 @@ run() {
   QT_PLUGIN_PATH=$(join "${libraries[@]/%//lib/qt-6/plugins}") \
   QML_IMPORT_PATH=$(join "${libraries[@]/%//lib/qt-6/qml}") \
   XDG_DATA_DIRS=$PWD/panel/data:$(join "${libraries[@]/%//share}"):${XDG_DATA_DIRS:-/usr/local/share:/usr/share} \
-    exec $folder/apklander-settings
+    exec $folder/apklander-settings "$@"
 }
 
 case ${1:-} in
   build) build ;;
-  run) run ;;
+  run) shift; run "$@" ;;
   '') build && run ;;
   *) sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

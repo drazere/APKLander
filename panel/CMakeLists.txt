@@ -20,6 +20,7 @@ qt_policy(SET QTP0004 NEW)
 
 qt_add_executable(apklander-settings
   src/main.cpp
+  src/appfile.cpp src/appfile.h
   src/colors.cpp src/colors.h
   src/daemon.cpp src/daemon.h
   src/lists.cpp src/lists.h
@@ -34,6 +35,7 @@ qt_add_qml_module(apklander-settings
     qml/Main.qml
     qml/AppsPage.qml
     qml/AppPage.qml
+    qml/InstallPage.qml
     qml/LookPage.qml
     qml/PrivacyPage.qml
     qml/PerformancePage.qml
@@ -53,3 +55,4 @@ target_link_libraries(apklander-settings PRIVATE
 install(TARGETS apklander-settings ${KDE_INSTALL_TARGETS_DEFAULT_ARGS})
 install(FILES data/io.github.drazere.APKLander.desktop DESTINATION ${KDE_INSTALL_APPDIR})
 install(FILES data/io.github.drazere.APKLander.svg DESTINATION ${KDE_INSTALL_FULL_ICONDIR}/hicolor/scalable/apps)
+install(FILES data/io.github.drazere.APKLander.xml DESTINATION ${KDE_INSTALL_MIMEDIR})

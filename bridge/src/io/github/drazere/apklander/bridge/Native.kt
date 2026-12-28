@@ -11,8 +11,11 @@ internal object Native {
     /** Waits for a client that runs as [uid]. Anyone else is disconnected. */
     @JvmStatic external fun accept(server: Int, uid: Int): Int
 
-    /** Reads one packet into [buffer], which must be direct. Returns its length, or 0 at the end. */
-    @JvmStatic external fun receive(fd: Int, buffer: ByteBuffer): Int
+    /**
+     * Reads one packet into [buffer], which must be direct. Returns its length, or 0 at the end. If a file came with
+     * it, [file] then holds its descriptor, which has to be closed. Otherwise it holds -1.
+     */
+    @JvmStatic external fun receive(fd: Int, buffer: ByteBuffer, file: IntArray): Int
 
     @JvmStatic external fun send(fd: Int, buffer: ByteBuffer, length: Int): Int
 

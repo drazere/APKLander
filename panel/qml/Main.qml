@@ -15,11 +15,17 @@ Kirigami.ApplicationWindow {
     minimumHeight: Kirigami.Units.gridUnit * 16
 
     property string section: "AppsPage"
+    /// An app file to install, from the command line.
+    property url file
 
     function show(page: string): void {
         section = page;
         pageStack.clear();
         pageStack.push(Qt.createComponent("io.github.drazere.apklander", page));
+    }
+
+    function install(file: url): void {
+        pageStack.push(Qt.createComponent("io.github.drazere.apklander", "InstallPage"), { source: file });
     }
 
     pageStack.globalToolBar.style: Kirigami.ApplicationHeaderStyle.ToolBar
@@ -67,5 +73,10 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    Component.onCompleted: show("AppsPage")
+    Component.onCompleted: {
+        show("AppsPage");
+        if (file.toString() !== "") {
+            install(file);
+        }
+    }
 }

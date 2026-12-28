@@ -110,6 +110,7 @@ in
             text_size = setting (types.numbers.between 0.8 2) "Size of text in apps, where 1 is normal.";
             timezone = setting types.str "Time zone of apps, like `Europe/Berlin`. `host` is this computer's.";
             icon_badge = setting types.bool "Whether to mark the icons of Android apps.";
+            system_apps = setting types.bool "Whether the apps that came with Android are in the desktop's app menu.";
           };
           devices = {
             microphone = setting types.bool "Whether apps can use the microphone.";
@@ -148,6 +149,13 @@ in
       ]
       ++ lib.optional cfg.settingsPanel cfg.package.panel;
       services.dbus.packages = [ cfg.package ];
+      # Waydroid has an installer of its own, which would open app files otherwise.
+      xdg.mime.defaultApplications = mkIf cfg.settingsPanel (
+        lib.genAttrs [
+          "application/vnd.android.package-archive"
+          "application/x-android-app-bundle"
+        ] (_: lib.mkDefault "io.github.drazere.APKLander.desktop")
+      );
       security.polkit.enable = true;
       systemd.packages = [
         cfg.package

@@ -68,6 +68,12 @@ pub const SETTINGS: &[Setting] = &[
         help: "Mark the icons of Android apps",
     },
     Setting {
+        key: SYSTEM_APPS,
+        kind: Kind::Switch,
+        default: Value::Switch(false),
+        help: "Show the apps that came with Android in the app menu",
+    },
+    Setting {
         key: "devices.microphone",
         kind: Kind::Switch,
         default: ON,
@@ -90,6 +96,7 @@ pub const SETTINGS: &[Setting] = &[
 ];
 
 pub const CORES: &str = "performance.cores";
+pub const SYSTEM_APPS: &str = "appearance.system_apps";
 
 /// Settings of a single app, in `[apps."package.name"]`.
 pub const APP_SETTINGS: &[Setting] =

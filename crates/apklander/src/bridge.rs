@@ -2,7 +2,7 @@
 //! The connection to the bridge inside Android.
 
 use std::{
-    io::IoSliceMut,
+    io::{IoSlice, IoSliceMut},
     mem::MaybeUninit,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
     path::Path,
@@ -11,8 +11,9 @@ use std::{
 use rustix::{
     io::Errno,
     net::{
-        AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendFlags, SocketAddrUnix,
-        SocketFlags, SocketType, connect, recvmsg, send, socket_with,
+        AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
+        SendAncillaryMessage, SendFlags, SocketAddrUnix, SocketFlags, SocketType, connect, recvmsg, send,
+        sendmsg, socket_with,
     },
 };
 
@@ -36,6 +37,18 @@ impl Bridge {
 
     pub fn send(&self, message: &ToBridge) -> Result<()> {
         send(&self.0, &message.encode(), SendFlags::NOSIGNAL).map_err(|e| format!("lost the bridge: {e}"))?;
+        Ok(())
+    }
+
+    /// Android can then read the file, even if it's in a folder that Android doesn't see.
+    pub fn send_with_file(&self, message: &ToBridge, file: BorrowedFd) -> Result<()> {
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut ancillary = SendAncillaryBuffer::new(&mut space);
+        let files = [file];
+        ancillary.push(SendAncillaryMessage::ScmRights(&files));
+        let data = message.encode();
+        sendmsg(&self.0, &[IoSlice::new(&data)], &mut ancillary, SendFlags::NOSIGNAL)
+            .map_err(|e| format!("lost the bridge: {e}"))?;
         Ok(())
     }
 

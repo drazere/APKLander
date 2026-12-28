@@ -4,7 +4,7 @@ service apklander-bridge /system/bin/app_process / io.github.drazere.apklander.b
         /system/lib64/libapklander-bridge.so /data/local/tmp/apklander/bridge.sock ${waydroid.host.uid}
     setenv CLASSPATH /system/framework/apklander-bridge.jar
     user shell
-    group shell input log sdcard_rw sdcard_r inet net_bw_stats readproc
+    group shell input log sdcard_rw sdcard_r ext_data_rw ext_obb_rw inet net_bw_stats readproc
     disabled
 
 on post-fs-data

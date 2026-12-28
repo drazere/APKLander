@@ -7,6 +7,7 @@
   runCommand,
   unzip,
   module,
+  testApps,
 }:
 let
   # The images "waydroid init" would download.
@@ -48,6 +49,8 @@ testers.runNixOSTest {
       };
       # Waydroid uses these instead of downloading any.
       environment.etc."waydroid-extra/images".source = android;
+      environment.etc."test-apps".source = testApps;
+      environment.systemPackages = [ pkgs.glib ];
       # A real download takes longer than logging in.
       systemd.services.apklander-download.preStart = "until [ -e /run/download-android ]; do sleep 0.2; done";
 
@@ -93,6 +96,7 @@ testers.runNixOSTest {
     ANDROID = "waydroid shell --"
     OVERLAY = "/var/lib/waydroid/overlay/system"
     CORES = "/sys/fs/cgroup/lxc.payload.waydroid/cpuset.cpus"
+    TEST_APP = "io.github.drazere.apklander.test"
 
 
     def alice(command):
@@ -143,14 +147,66 @@ testers.runNixOSTest {
         entries = "~alice/.local/share/applications/io.github.drazere.APKLander.app"
         machine.succeed(f"grep -x 'Exec=apklander run --notify com.android.calculator2' {entries}.com.android.calculator2.desktop")
 
-    with subtest("ARM apps are supported"):
-        assert "arm64-v8a" in machine.succeed(f"{ANDROID} getprop ro.product.cpu.abilist")
-        assert "libndk_translation.so" in machine.succeed(f"{ANDROID} getprop ro.dalvik.vm.native.bridge")
+    def install(file):
+        return machine.succeed(alice(f"apklander install {file}")).strip()
+
+
+    def refuses(file, reason):
+        output = machine.fail(alice(f"apklander install {file}") + " 2>&1")
+        assert reason in output, output
+
+
+    def runs(app, expected):
+        # Without a GPU, APKLander closes the window at once. So this starts it in Android itself.
+        machine.succeed(f"{ANDROID} am start -W -n {TEST_APP}.{app}/{TEST_APP}.Main")
+        machine.wait_until_succeeds(f"{ANDROID} logcat -d -s apklander-test | grep '{TEST_APP}.{app}: {expected}'", timeout=30)
+
+
+    with subtest("Apps can be installed and updated, also for ARM"):
+        assert install("/etc/test-apps/arm.apk") == "Installed ARM test 1.0"
+        assert install("/etc/test-apps/arm-update.apk") == "Installed ARM test 2.0"
+        install("/etc/test-apps/arm32.apk")
+        runs("arm", "native code for arm64")
+        runs("arm32", "native code for arm,")
+        machine.wait_until_succeeds(f"grep NoDisplay=false {entries}.{TEST_APP}.arm.desktop", timeout=30)
+
+    with subtest("Apps in several parts can be installed"):
+        # Android's users can't read this one, so it has to be copied.
+        machine.succeed("install -m 600 -o alice /etc/test-apps/parts.xapk /tmp/private.xapk")
+        install("/tmp/private.xapk")
+        install("/etc/test-apps/parts.apks")
+        runs("xapk", "native code for arm64, expansion: expansion works")
+        runs("apks", "native code for x86")
+
+    with subtest("App files open in the settings panel"):
+        for file in ["arm.apk", "parts.xapk", "parts.apks"]:
+            info = machine.succeed(f"gio info -a standard::content-type /etc/test-apps/{file}")
+            file_type = info.split("standard::content-type: ")[1].split()[0]
+            assert "io.github.drazere.APKLander.desktop" in machine.succeed(alice(f"gio mime {file_type}")).splitlines()[0]
+
+    with subtest("Files that can't be installed are explained"):
+        refuses("/etc/test-apps/arm.apk", "A newer version of this app is already installed")
+        refuses("/etc/test-apps/arm-foreign.apk", "already installed from another source")
+        refuses("/etc/test-apps/needs-newer.apk", "This app needs Android 16, and this is Android 13")
+        refuses("/etc/test-apps/only-part.apk", "only one part of an app")
+        refuses("/etc/test-apps/not-an-app.apk", "This isn't an Android app")
+        refuses("/etc", "it isn't a file")
+        # Nothing may be left of the files that were unpacked.
+        files = machine.succeed(f"{ANDROID} ls /data/local/tmp").split()
+        assert "apklander" in files and "apklander-install" not in files, files
+
+    with subtest("The apps that came with Android can be in the menu"):
+        calculator = f"{entries}.com.android.calculator2.desktop"
+        machine.succeed(f"grep NoDisplay=true {calculator}")
+        machine.succeed(alice("apklander config appearance.system_apps on"))
+        machine.wait_until_succeeds(f"grep NoDisplay=false {calculator}", timeout=10)
 
     with subtest("Android can stop, and opening an app starts it again"):
         machine.succeed(alice("apklander config performance.cores 3"))
         machine.succeed(alice("waydroid session stop"))
         machine.wait_until_succeeds(alice("apklander status") + " | grep -x 'Android is stopped'", timeout=60)
+        # So does installing one.
+        machine.succeed(alice("apklander install /etc/test-apps/arm-update.apk"), timeout=300)
         machine.succeed(alice("apklander run com.android.calculator2"), timeout=300)
         # Software graphics can't share pictures, and the user is told so.
         machine.wait_until_succeeds("journalctl _UID=$(id -u alice) | grep \"Android can't use this computer's GPU\"", timeout=60)
@@ -165,6 +221,7 @@ testers.runNixOSTest {
         assert fixed_settings() == ["devices.microphone"], fixed_settings()
         is_running()
         assert "arm64-v8a" not in machine.succeed(f"{ANDROID} getprop ro.product.cpu.abilist")
+        refuses("/etc/test-apps/arm.apk", "the ARM translator isn't installed")
         machine.succeed("grep swiftshader /var/lib/waydroid/waydroid.cfg")
 
     with subtest("Turning it off removes it from Android"):

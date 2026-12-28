@@ -54,7 +54,10 @@
       nixosModules.default = import ./nix/module.nix { packages.${system} = packages; };
 
       # Starts Android in a virtual machine: nix build .#checks.x86_64-linux.nixos -L
-      checks.${system}.nixos = pkgs.callPackage ./nix/test.nix { module = self.nixosModules.default; };
+      checks.${system}.nixos = pkgs.callPackage ./nix/test.nix {
+        module = self.nixosModules.default;
+        testApps = androidPkgs.callPackage ./nix/test-apps.nix { };
+      };
 
       devShells.${system} = {
         default = pkgs.mkShell {
@@ -67,6 +70,7 @@
             androidSdk
             pkgs.jdk17_headless
             pkgs.kotlin
+            pkgs.zip
           ];
           ANDROID_HOME = "${androidSdk}/libexec/android-sdk";
           ANDROID_NDK_ROOT = "${androidSdk}/libexec/android-sdk/ndk-bundle";

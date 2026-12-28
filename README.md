@@ -9,17 +9,30 @@ What works, on Wayland desktops with Waydroid 1.6:
 - Several apps at once, each in its own resizable window, drawn by the GPU without copying frames
 - Mouse, touch, scrolling and keyboard. Escape and the mouse's side button go back
 - Apps made only for ARM, once a translator is installed
+- Installing `.apk`, `.xapk`, `.apks` and `.apkm` files with a double click, from the panel or with a command
 - Android wakes up when an app opens
-- Installed apps are in the desktop's app menu, with their own icons and a small Android badge
+- Installed apps are in the desktop's app menu, with their own icons and a small Android badge. The apps that came with
+  Android can be there too
 - Apps follow the desktop's dark mode and this computer's time zone
 - The internet can be turned off for one app or for all of them
 - The camera, microphone and location can be turned off for all apps
-- The number of CPU cores Android may use can be limited
+- The number of CPU cores Android may use can be limited, and the panel shows how many it's using
 - A settings panel for all of that, which can also stop, reset and uninstall apps
 - Android starts at login, or when it's first needed
 
-What doesn't yet: notifications, the clipboard, installing apps from the panel, keyboard layouts other than US, and
-title bars on GNOME.
+What doesn't yet: notifications, the clipboard, keyboard layouts other than US, title bars on GNOME, and apps that need
+Google Play services.
+
+## Installing apps
+
+Open an app file in your file manager, or press **Install…** in the panel. In a terminal:
+
+```sh
+apklander install some-app.apk another-app.xapk
+```
+
+Installing a newer version of an app updates it and keeps its data. Only install apps from sources you trust, because
+APKLander doesn't check them.
 
 ## NixOS
 
@@ -112,6 +125,7 @@ also be edited by hand. Changes apply right away:
 ```toml
 [appearance]
 dark_mode = "desktop"
+system_apps = true          # show Android's own apps in the app menu
 
 [devices]
 camera = false
@@ -135,6 +149,7 @@ Settings in `/etc/apklander/config.toml` apply to everyone on the computer and c
 | `setup` | What puts the bridge into Waydroid, as root |
 | `data` | Service files |
 | `nix` | Packages, the NixOS module and a test of it in a virtual machine |
+| `tests/app` | Small Android apps for testing how apps are installed |
 | `probes` | Early experiments |
 
 ## License

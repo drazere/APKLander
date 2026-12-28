@@ -4,6 +4,7 @@
 use std::{
     collections::{BTreeSet, HashMap},
     error::Error,
+    fs::File,
     os::fd::{AsFd, OwnedFd},
     path::Path,
     sync::mpsc,
@@ -16,11 +17,11 @@ use crate::{
     Result,
     android::{self, Found},
     bridge::Bridge,
-    config::{self, CORES, Config, FIXED, SETTINGS, Value},
-    dbus::{self, AppInfo, Command, Commands, Reply},
+    config::{self, CORES, Config, FIXED, SETTINGS, SYSTEM_APPS, Value},
+    dbus::{self, AppInfo, Command, Commands, DescribedFile, Reply},
     desktop, keys,
     launcher::{self, Launcher},
-    protocol::{AppAction, DisplaySize, FromBridge, RequestId, ToBridge, VERSION},
+    protocol::{AppAction, AppFile, DisplaySize, FromBridge, RequestId, ToBridge, VERSION},
     waydroid,
     wayland::Wayland,
     window::{Backend, Event, KeyAction, TouchPhase, WindowId},
@@ -65,6 +66,8 @@ struct Daemon {
     /// What Android's settings were last set to.
     applied: HashMap<&'static str, String>,
     core_limiter: mpsc::Sender<(usize, Option<Reply<()>>)>,
+    /// App files that somebody wants described or installed as soon as Android runs.
+    waiting_files: Vec<(File, bool, Reply<DescribedFile>)>,
     requests: HashMap<RequestId, Request>,
     next_request: RequestId,
     /// Set while Android is only awake for us. The time of the last sign of work.
@@ -80,6 +83,11 @@ struct Daemon {
 enum Request {
     Setting(&'static str),
     App(Reply<()>),
+    File {
+        /// Set once Android has read the file.
+        described: Option<DescribedFile>,
+        reply: Reply<DescribedFile>,
+    },
 }
 
 struct App {
@@ -105,7 +113,7 @@ pub fn run() -> Result<()> {
     let config = Config::load()?;
     report_problems(&config);
     let config_changes = watch_config()?;
-    let launcher = Launcher::new()?;
+    let launcher = Launcher::new(config.is_on(SYSTEM_APPS))?;
     // Last, because this tells systemd that nothing went wrong.
     let commands = dbus::serve()?;
     let queue = commands.queue();
@@ -123,6 +131,7 @@ pub fn run() -> Result<()> {
         desktop_is_dark: None,
         applied: HashMap::new(),
         core_limiter: waydroid::core_limiter(),
+        waiting_files: Vec::new(),
         requests: HashMap::new(),
         next_request: 1,
         woken_for_work: None,
@@ -235,15 +244,21 @@ impl Daemon {
                 self.applied.clear();
                 self.apply_settings();
                 self.limit_cores(None);
+                for (file, install, reply) in std::mem::take(&mut self.waiting_files) {
+                    self.send_file(file, install, reply);
+                }
             }
-            // It was stopped on purpose, but someone has opened an app since.
-            Ok(None) if !self.apps.is_empty() => {
+            // It was stopped on purpose, but someone has asked for something since.
+            Ok(None) if !self.apps.is_empty() || !self.waiting_files.is_empty() => {
                 self.set_android(Android::Stopped(None));
                 self.start_android();
             }
             Ok(None) => self.set_android(Android::Stopped(None)),
             Err(problem) => {
                 self.close_all(&problem);
+                for (.., reply) in self.waiting_files.drain(..) {
+                    let _ = reply.try_send(Err(problem.clone()));
+                }
                 self.set_android(Android::Stopped(Some(problem)));
             }
         }
@@ -254,8 +269,11 @@ impl Daemon {
         eprintln!("apklander: {error}");
         self.close_all("Android has stopped");
         for (_, request) in self.requests.drain() {
-            if let Request::App(reply) = request {
-                let _ = reply.try_send(Err("Android has stopped".into()));
+            let stopped = "Android has stopped".to_string();
+            match request {
+                Request::App(reply) => drop(reply.try_send(Err(stopped))),
+                Request::File { reply, .. } => drop(reply.try_send(Err(stopped))),
+                Request::Setting(_) => {}
             }
         }
         self.woken_for_work = None;
@@ -294,6 +312,13 @@ impl Daemon {
                 self.open(package, token, reply);
                 // The time zone may have changed since the last time.
                 self.apply_settings();
+            }
+            Command::File { file, install, reply } if self.is_running() => {
+                self.send_file(file, install, reply)
+            }
+            Command::File { file, install, reply } => {
+                self.waiting_files.push((file, install, reply));
+                self.start_android();
             }
             Command::StartAndroid => self.start_android(),
             Command::Status { reply } => {
@@ -346,7 +371,16 @@ impl Daemon {
         self.config = Config::load()?;
         self.config.set(key, value)?;
         self.commands.announce(if key.starts_with("apps.") { "AppsChanged" } else { "SettingsChanged" });
+        self.update_menu();
         Ok(())
+    }
+
+    fn update_menu(&mut self) {
+        match self.launcher.show_system(self.config.is_on(SYSTEM_APPS)) {
+            Ok(true) => self.commands.announce("AppsChanged"),
+            Ok(false) => {}
+            Err(error) => eprintln!("apklander: can't change the app menu: {error}"),
+        }
     }
 
     fn reload_config(&mut self) {
@@ -359,6 +393,7 @@ impl Daemon {
         report_problems(&self.config);
         self.commands.announce("SettingsChanged");
         self.commands.announce("AppsChanged");
+        self.update_menu();
         self.apply_settings();
         self.limit_cores(None);
     }
@@ -441,6 +476,15 @@ impl Daemon {
         self.send(&ToBridge::App { request, action, package });
     }
 
+    fn send_file(&mut self, file: File, install: bool, reply: Reply<DescribedFile>) {
+        let request = self.request(Request::File { described: None, reply });
+        if let Android::Running(bridge) = &self.android
+            && let Err(error) = bridge.send_with_file(&ToBridge::File { request, install }, file.as_fd())
+        {
+            eprintln!("apklander: {error}");
+        }
+    }
+
     /// Prepares for asking Android to do something, which needs it to be awake.
     fn request(&mut self, request: Request) -> RequestId {
         if self.woken_for_work.is_some() || (self.apps.is_empty() && waydroid::is_frozen().unwrap_or(false)) {
@@ -515,9 +559,11 @@ impl Daemon {
 
     /// Waydroid freezes Android when Android's screen turns off. The bridge keeps it on while apps are open, but
     /// it could turn off just before the bridge hears about the first one. So this checks until the app is
-    /// visible. Returns when to call this again.
+    /// visible. The same goes for app files until Android has read them. Returns when to call this again.
     fn keep_unfrozen(&mut self) -> Option<Duration> {
-        if !self.is_running() || self.apps.values().all(|app| app.shown) {
+        let is_reading = |request: &Request| matches!(request, Request::File { described: None, .. });
+        let is_waiting = self.apps.values().any(|app| !app.shown) || self.requests.values().any(is_reading);
+        if !self.is_running() || !is_waiting {
             return None;
         }
         if self.unfrozen_at.elapsed() >= UNFREEZE_INTERVAL {
@@ -607,6 +653,11 @@ impl Daemon {
             }
             FromBridge::Done { request, result } => match self.requests.remove(&request) {
                 Some(Request::App(reply)) => drop(reply.try_send(result)),
+                Some(Request::File { described, reply }) => {
+                    let result =
+                        result.and_then(|()| described.ok_or_else(|| "Android didn't describe it".into()));
+                    let _ = reply.try_send(result);
+                }
                 Some(Request::Setting(key)) => {
                     if let Err(error) = result {
                         eprintln!("apklander: Android didn't accept {key}: {error}");
@@ -614,6 +665,18 @@ impl Daemon {
                 }
                 None => {}
             },
+            FromBridge::File { request, file, icon } => {
+                if let Some(Request::File { described, .. }) = self.requests.get_mut(&request) {
+                    let name = launcher::clean_name(&file.name, &file.package);
+                    let icon = launcher::read_icon(icon).unwrap_or_default();
+                    *described = Some((AppFile { name, ..file }, icon));
+                }
+            }
+            FromBridge::Progress { request, percent } => {
+                if let Some(Request::File { described: Some((file, _)), .. }) = self.requests.get(&request) {
+                    self.commands.install_progress(&file.package, percent);
+                }
+            }
         }
     }
 

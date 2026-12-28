@@ -28,6 +28,8 @@ Usage:
   apklander run [--notify] PACKAGE
                           Open an Android app, for example org.videolan.vlc.
                           --notify shows errors as a desktop notification
+  apklander install FILE...
+                          Install or update apps from .apk, .xapk, .apks or .apkm files
   apklander config        List all settings
   apklander config KEY [VALUE]
                           Show or change a setting, for example:
@@ -45,6 +47,7 @@ fn main() -> ExitCode {
             dbus::open(package).inspect_err(|error| dbus::notify_error(package, error))
         }
         ["run", package] => dbus::open(package),
+        ["install", files @ ..] if !files.is_empty() => files.iter().try_for_each(|file| install(file)),
         ["config"] => list_settings(),
         ["config", key] => Config::load().and_then(|config| {
             println!("{}", config.get(key)?);
@@ -80,6 +83,15 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn install(file: &str) -> Result<()> {
+    // The daemon runs in another folder.
+    let path = std::fs::canonicalize(file).map_err(|error| format!("{file}: {error}"))?;
+    let path = path.to_str().ok_or_else(|| format!("{file}: the path isn't valid text"))?;
+    let (name, version) = dbus::install(path).map_err(|error| format!("{file}: {error}"))?;
+    println!("Installed {name} {version}");
+    Ok(())
 }
 
 fn list_settings() -> Result<()> {

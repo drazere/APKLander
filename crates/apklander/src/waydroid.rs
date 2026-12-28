@@ -119,6 +119,30 @@ fn is_not_downloaded(error: &zbus::Error) -> bool {
     matches!(error, zbus::Error::MethodError(_, Some(message), _) if message.contains("is not initialized"))
 }
 
+/// What Android does with the CPU right now.
+pub struct CpuUse {
+    /// How many cores it may use at the moment, whatever the settings say.
+    pub allowed: usize,
+    /// Computing time since Android started, in microseconds. Two cores busy for a second add two seconds.
+    pub used: u64,
+    pub is_frozen: bool,
+}
+
+/// `None` if Android isn't running, or if Linux doesn't tell.
+pub fn cpu_use() -> Option<CpuUse> {
+    let read = |file| fs::read_to_string(format!("{GROUP}/{file}")).ok();
+    let field = |text: &str, name| {
+        text.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(' ')?.parse::<u64>().ok())
+    };
+    let used = field(&read("cpu.stat")?, "usage_usec")?;
+    let allowed = read("cpuset.cpus.effective").map_or(0, |list| count(&list));
+    Some(CpuUse {
+        allowed: if allowed == 0 { cores() } else { allowed },
+        used,
+        is_frozen: read("cgroup.events").and_then(|events| field(&events, "frozen")) == Some(1),
+    })
+}
+
 /// How many CPU cores this computer has.
 pub fn cores() -> usize {
     fs::read_to_string("/sys/devices/system/cpu/online").map_or(0, |list| count(&list))

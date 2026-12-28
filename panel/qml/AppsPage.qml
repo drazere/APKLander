@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Controls as Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kirigami.delegates as Delegates
@@ -19,6 +20,21 @@ Kirigami.ScrollablePage {
         placeholderText: qsTr("Search apps…")
         enabled: Daemon.state === Daemon.Running
         onTextChanged: appList.search = text
+    }
+
+    actions: Kirigami.Action {
+        text: qsTr("Install…")
+        icon.name: "list-add-symbolic"
+        tooltip: qsTr("Install an app from a file")
+        enabled: Daemon.state === Daemon.Running
+        onTriggered: chooseFile.open()
+    }
+
+    FileDialog {
+        id: chooseFile
+        title: qsTr("Choose an app to install")
+        nameFilters: [qsTr("Android apps (%1)").arg("*.apk *.xapk *.apks *.apkm"), qsTr("All files (%1)").arg("*")]
+        onAccepted: page.Kirigami.PageStack.push(Qt.createComponent("io.github.drazere.apklander", "InstallPage"), { source: selectedFile })
     }
 
     ListView {

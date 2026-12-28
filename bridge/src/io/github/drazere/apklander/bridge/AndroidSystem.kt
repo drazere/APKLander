@@ -12,6 +12,9 @@ import android.content.ContextWrapper
 import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager.ApplicationInfoFlags
+import android.content.pm.PackageManager.NameNotFoundException
+import android.content.pm.PackageManager.PackageInfoFlags
+import android.content.res.AssetManager
 import android.graphics.Bitmap
 import android.graphics.BlendMode
 import android.graphics.Canvas
@@ -31,9 +34,14 @@ import android.view.InputEvent
 import android.view.KeyEvent
 import android.view.Surface
 import java.io.ByteArrayOutputStream
+import java.io.File
+import org.xmlpull.v1.XmlPullParser
 
 /** [icon] is a PNG image. */
 internal class InstalledApp(val packageName: String, val label: String, val isSystem: Boolean, val icon: ByteArray)
+
+/** [minimumVersion] is an API level. */
+internal class Manifest(val isPart: Boolean, val minimumVersion: Int)
 
 /**
  * Everything that needs Android's hidden interfaces, in one place. Written for Android 13, the version
@@ -144,6 +152,56 @@ internal class AndroidSystem {
         return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
     }
 
+    /** What an APK contains, or null if Android can't read it. [resources] are other parts of the same app. */
+    fun describe(apk: File, resources: List<File>, isArm: Boolean): AppFile? {
+        val packages = context.packageManager
+        val info = packages.getPackageArchiveInfo(apk.path, PackageInfoFlags.of(0)) ?: return null
+        val app = info.applicationInfo
+        val parts = resources.map { it.path }.toTypedArray()
+        app.sourceDir = apk.path
+        app.publicSourceDir = apk.path
+        app.splitSourceDirs = parts
+        app.splitPublicSourceDirs = parts
+
+        // All of this comes from the file, so anything can go wrong. The package manager's own functions for it
+        // could answer with the name and icon of a version that is installed.
+        val texts = runCatching { packages.getResourcesForApplication(app) }.getOrNull()
+        val label = app.nonLocalizedLabel ?: runCatching { texts!!.getText(app.labelRes) }.getOrNull()
+        val icon = runCatching { draw(texts!!.getDrawableForDensity(app.icon, DisplayMetrics.DENSITY_XXXHIGH, null)!!) }
+            .getOrElse { draw(packages.defaultActivityIcon) }
+        val installed = try {
+            packages.getPackageInfo(info.packageName, PackageInfoFlags.of(0)).longVersionCode
+        } catch (_: NameNotFoundException) {
+            null
+        }
+        val comparison = when {
+            installed == null -> Installed.NO
+            installed < info.longVersionCode -> Installed.OLDER
+            installed == info.longVersionCode -> Installed.SAME
+            else -> Installed.NEWER
+        }
+        val version = info.versionName ?: "${info.longVersionCode}"
+        return AppFile(info.packageName, "${label ?: info.packageName}", version, isArm, comparison, icon)
+    }
+
+    /** What an APK says about itself, for when Android can't read it. Null if this can't either. */
+    fun manifest(apk: File): Manifest? = runCatching {
+        val assets = AssetManager::class.java.getDeclaredConstructor().newInstance()
+        val cookie = AssetManager::class.java.getMethod("addAssetPath", String::class.java).invoke(assets, apk.path) as Int
+        assets.openXmlResourceParser(cookie, "AndroidManifest.xml").use { xml ->
+            var isPart = false
+            var minimumVersion = 1
+            while (xml.next() != XmlPullParser.END_DOCUMENT) {
+                if (xml.eventType != XmlPullParser.START_TAG) continue
+                when (xml.name) {
+                    "manifest" -> isPart = xml.getAttributeValue(null, "split") != null
+                    "uses-sdk" -> minimumVersion = xml.getAttributeIntValue(ANDROID_XML, "minSdkVersion", 1)
+                }
+            }
+            Manifest(isPart, minimumVersion)
+        }
+    }.getOrNull()
+
     /** Starts the app's launcher screen on a display. Returns what went wrong, or null. */
     fun launch(packageName: String, display: Int): String? {
         val component = context.packageManager.getLaunchIntentForPackage(packageName)?.component
@@ -223,6 +281,7 @@ internal class AndroidSystem {
     }
 
     private companion object {
+        const val ANDROID_XML = "http://schemas.android.com/apk/res/android"
         const val SHELL_PACKAGE = "com.android.shell"
         const val SHELL_UID = 2000
         const val INJECT_ASYNC = 0

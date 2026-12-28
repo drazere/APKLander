@@ -14,14 +14,15 @@
 #include <QFileInfo>
 #include <QFuture>
 #include <QUrl>
+#include <limits>
 
 using namespace Qt::StringLiterals;
 
+const QString Daemon::NAME = u"io.github.drazere.APKLander"_s;
+const QString Daemon::PATH = u"/io/github/drazere/APKLander"_s;
+
 namespace
 {
-const QString NAME = u"io.github.drazere.APKLander"_s;
-const QString PATH = u"/io/github/drazere/APKLander"_s;
-
 /// Opening an app can include starting Android.
 constexpr int TIMEOUT_MS = 6 * 60 * 1000;
 }
@@ -90,6 +91,39 @@ void Daemon::call(const QString &method, const QVariantList &arguments, const Ha
         } else {
             Q_EMIT failed(reply.errorMessage());
         }
+    });
+}
+
+void Daemon::ask(const QString &method, const QVariantList &arguments, QObject *context, const Handler &onReply, const ErrorHandler &onError)
+{
+    auto message = QDBusMessage::createMethodCall(NAME, PATH, NAME, method);
+    message.setArguments(arguments);
+    constexpr int NO_LIMIT = std::numeric_limits<int>::max();
+    auto watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(message, NO_LIMIT), context);
+    connect(watcher, &QDBusPendingCallWatcher::finished, context, [watcher, onReply, onError] {
+        watcher->deleteLater();
+        if (const auto reply = watcher->reply(); reply.type() == QDBusMessage::ErrorMessage) {
+            onError(reply.errorMessage());
+        } else {
+            onReply(reply);
+        }
+    });
+}
+
+void Daemon::measureCpu()
+{
+    call(u"Cpu"_s, {}, [this](const QDBusMessage &reply) {
+        auto cpu = qdbus_cast<QVariantMap>(reply.arguments().value(0));
+        const auto used = cpu.take(u"used"_s).toULongLong();
+        const auto elapsed = m_cpuMeasured.isValid() ? m_cpuMeasured.nsecsElapsed() / 1000 : 0;
+        // It starts from zero when Android does. Old measurements would say what happened long ago.
+        if (elapsed > 0 && elapsed < 5'000'000 && used >= m_cpuUsed) {
+            cpu.insert(u"busy"_s, double(used - m_cpuUsed) / double(elapsed));
+        }
+        m_cpuUsed = used;
+        m_cpuMeasured.start();
+        m_cpu = cpu;
+        Q_EMIT cpuChanged();
     });
 }
 

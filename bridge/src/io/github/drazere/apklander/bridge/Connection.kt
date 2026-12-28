@@ -6,7 +6,7 @@ import android.system.OsConstants
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-internal const val PROTOCOL_VERSION = 3
+internal const val PROTOCOL_VERSION = 4
 
 /** Sends messages to the daemon. See docs/protocol.md. Only used from the main thread. */
 internal class Connection(private val fd: Int) {
@@ -41,6 +41,17 @@ internal class Connection(private val fd: Int) {
         putInt(request).putInt(if (error == null) 1 else 0).putText(error.orEmpty())
     }
 
+    fun described(request: Int, file: AppFile) = send(10, file.icon) {
+        putInt(request).putInt(if (file.isArm) 1 else 0).putInt(file.installed.ordinal)
+        for (text in listOf(file.packageName, file.version)) {
+            val bytes = text.toByteArray().let { it.copyOf(minOf(it.size, MAX_TEXT)) }
+            putInt(bytes.size).put(bytes)
+        }
+        putText(file.label)
+    }
+
+    fun progress(request: Int, percent: Int) = send(11) { putInt(request).putInt(percent) }
+
     private fun send(type: Int, file: ByteArray? = null, fields: ByteBuffer.() -> Unit) {
         buffer.clear()
         buffer.putInt(type).fields()
@@ -59,6 +70,7 @@ internal class Connection(private val fd: Int) {
     }
 
     private companion object {
+        const val MAX_TEXT = 255
         const val NO_GPU = "Android can't use this computer's GPU, and APKLander can't show apps without it yet"
     }
 }

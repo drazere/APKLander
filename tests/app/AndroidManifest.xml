@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- build.sh fills in what is between @ signs. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="@package@"
+    android:versionCode="@version@" android:versionName="@version@.0">
+    <uses-sdk android:minSdkVersion="@minimum@" android:targetSdkVersion="33" />
+    <application android:label="@label@" android:icon="@drawable/icon" android:extractNativeLibs="true">
+        <activity android:name="io.github.drazere.apklander.test.Main" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

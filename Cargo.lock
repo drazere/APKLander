@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "rustix",
+ "serde",
  "toml_edit 0.23.10+spec-1.0.0",
  "wayland-client",
  "wayland-protocols",

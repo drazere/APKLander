@@ -8,7 +8,7 @@ use crate::{
     window::{Buffer, BufferId, KeyAction, Plane, TouchPhase, WindowId},
 };
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// A generous limit for one message. File descriptors don't count.
 pub const MAX_MESSAGE: usize = 4096;
@@ -33,18 +33,89 @@ pub enum AppAction {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToBridge<'a> {
-    Hello { version: u32 },
-    Open { window: WindowId, size: DisplaySize, package: &'a str },
-    Resize { window: WindowId, size: DisplaySize },
-    Close { window: WindowId },
-    Release { window: WindowId, buffer: BufferId },
-    Touch { window: WindowId, phase: TouchPhase, id: u32, x: f32, y: f32 },
-    Hover { window: WindowId, inside: bool, x: f32, y: f32 },
-    Scroll { window: WindowId, x: f32, y: f32, horizontal: f32, vertical: f32 },
-    Key { window: WindowId, action: KeyAction, keycode: u32, meta: u32 },
-    Focus { window: WindowId },
-    Set { request: RequestId, key: &'a str, value: &'a str },
-    App { request: RequestId, action: AppAction, package: &'a str },
+    Hello {
+        version: u32,
+    },
+    Open {
+        window: WindowId,
+        size: DisplaySize,
+        package: &'a str,
+    },
+    Resize {
+        window: WindowId,
+        size: DisplaySize,
+    },
+    Close {
+        window: WindowId,
+    },
+    Release {
+        window: WindowId,
+        buffer: BufferId,
+    },
+    Touch {
+        window: WindowId,
+        phase: TouchPhase,
+        id: u32,
+        x: f32,
+        y: f32,
+    },
+    Hover {
+        window: WindowId,
+        inside: bool,
+        x: f32,
+        y: f32,
+    },
+    Scroll {
+        window: WindowId,
+        x: f32,
+        y: f32,
+        horizontal: f32,
+        vertical: f32,
+    },
+    Key {
+        window: WindowId,
+        action: KeyAction,
+        keycode: u32,
+        meta: u32,
+    },
+    Focus {
+        window: WindowId,
+    },
+    Set {
+        request: RequestId,
+        key: &'a str,
+        value: &'a str,
+    },
+    App {
+        request: RequestId,
+        action: AppAction,
+        package: &'a str,
+    },
+    /// Describe an app file, and maybe install it. Needs the open file to be sent along.
+    File {
+        request: RequestId,
+        install: bool,
+    },
+}
+
+/// What an app file contains. All of it comes from the file, so none of it is trusted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppFile {
+    pub package: String,
+    pub name: String,
+    pub version: String,
+    /// Only made for ARM.
+    pub arm: bool,
+    pub installed: Installed,
+}
+
+/// Whether the app in a file is installed already.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Installed {
+    No,
+    Older,
+    Same,
+    Newer,
 }
 
 #[derive(Debug)]
@@ -58,6 +129,8 @@ pub enum FromBridge {
     App { system: bool, package: String, label: String, icon: OwnedFd },
     AppsListed,
     Done { request: RequestId, result: std::result::Result<(), String> },
+    File { request: RequestId, file: AppFile, icon: OwnedFd },
+    Progress { request: RequestId, percent: u32 },
 }
 
 impl ToBridge<'_> {
@@ -104,6 +177,7 @@ impl ToBridge<'_> {
                 };
                 out.u32(12).u32(request).u32(action).text(package)
             }
+            Self::File { request, install } => out.u32(13).u32(request).u32(install.into()),
         };
         out.0
     }
@@ -137,17 +211,33 @@ impl FromBridge {
             5 => Self::Closed { window: data.u32()? },
             6 => Self::Failed { window: data.u32()?, message: data.text() },
             7 => {
-                let (system, length) = (data.u32()? != 0, data.u32()? as usize);
-                let (package, label) = data.0.split_at_checked(length).ok_or("app name is too short")?;
-                let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
+                let system = data.u32()? != 0;
+                let package = data.text_with_length()?;
                 let icon = fds.into_iter().next().ok_or("app without an icon")?;
-                Self::App { system, package: text(package), label: text(label), icon }
+                Self::App { system, package, label: data.text(), icon }
             }
             8 => Self::AppsListed,
             9 => {
                 let (request, ok) = (data.u32()?, data.u32()? != 0);
                 Self::Done { request, result: if ok { Ok(()) } else { Err(data.text()) } }
             }
+            10 => {
+                let (request, arm) = (data.u32()?, data.u32()? != 0);
+                let installed = match data.u32()? {
+                    0 => Installed::No,
+                    1 => Installed::Older,
+                    2 => Installed::Same,
+                    _ => Installed::Newer,
+                };
+                let (package, version) = (data.text_with_length()?, data.text_with_length()?);
+                let icon = fds.into_iter().next().ok_or("app file without an icon")?;
+                Self::File {
+                    request,
+                    file: AppFile { package, name: data.text(), version, arm, installed },
+                    icon,
+                }
+            }
+            11 => Self::Progress { request: data.u32()?, percent: data.u32()?.min(100) },
             other => return Err(format!("unknown message type {other} from the bridge").into()),
         })
     }
@@ -200,6 +290,13 @@ impl Reader<'_> {
 
     fn text(&mut self) -> String {
         String::from_utf8_lossy(std::mem::take(&mut self.0)).into_owned()
+    }
+
+    fn text_with_length(&mut self) -> Result<String> {
+        let length = self.u32()? as usize;
+        let (text, rest) = self.0.split_at_checked(length).ok_or("text in a message is too short")?;
+        self.0 = rest;
+        Ok(String::from_utf8_lossy(text).into_owned())
     }
 }
 
@@ -261,6 +358,27 @@ mod tests {
         assert_eq!((system, package.as_str(), label.as_str()), (true, "a.b.c", "Café"));
         assert!(FromBridge::decode(&data, vec![]).is_err());
         assert!(FromBridge::decode(&words(&[7, 0, 5]), vec![fd()]).is_err());
+    }
+
+    #[test]
+    fn decodes_an_app_file() {
+        let mut data = words(&[10, 6, 1, 1, 3]);
+        data.extend(b"a.b");
+        data.extend(words(&[3]));
+        data.extend(b"1.2Chat");
+        let FromBridge::File { request, file, .. } = FromBridge::decode(&data, vec![fd()]).unwrap() else {
+            panic!("wrong message");
+        };
+        let expected = AppFile {
+            package: "a.b".into(),
+            name: "Chat".into(),
+            version: "1.2".into(),
+            arm: true,
+            installed: Installed::Older,
+        };
+        assert_eq!((request, file), (6, expected));
+        assert!(FromBridge::decode(&data, vec![]).is_err());
+        assert!(FromBridge::decode(&data[..22], vec![fd()]).is_err());
     }
 
     #[test]

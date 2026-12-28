@@ -53,8 +53,14 @@ FormCard.FormCardPage {
             description: qsTr("Adds a small robot, to tell them from Linux apps")
             key: "appearance.icon_badge"
         }
+        FormCard.FormDelegateSeparator {}
+        SettingSwitch {
+            text: qsTr("Show Android's own apps in the app menu")
+            description: qsTr("Browser, Files, Settings and others. You can also choose this for each app on its page")
+            key: "appearance.system_apps"
+        }
     }
     FixedNote {
-        keys: ["appearance.dark_mode", "appearance.text_size", "appearance.timezone", "appearance.icon_badge"]
+        keys: ["appearance.dark_mode", "appearance.text_size", "appearance.timezone", "appearance.icon_badge", "appearance.system_apps"]
     }
 }

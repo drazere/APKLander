@@ -127,8 +127,30 @@ EXPORT(jint, accept)(JNIEnv*, jclass, jint server, jint uid) {
     }
 }
 
-EXPORT(jint, receive)(JNIEnv* env, jclass, jint fd, jobject buffer) {
-    return Result(recv(fd, env->GetDirectBufferAddress(buffer), env->GetDirectBufferCapacity(buffer), 0));
+EXPORT(jint, receive)(JNIEnv* env, jclass, jint fd, jobject buffer, jintArray jfile) {
+    iovec data = {env->GetDirectBufferAddress(buffer), static_cast<size_t>(env->GetDirectBufferCapacity(buffer))};
+    alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))];
+    msghdr header = {};
+    header.msg_iov = &data;
+    header.msg_iovlen = 1;
+    header.msg_control = control;
+    header.msg_controllen = sizeof(control);
+    int length = Result(recvmsg(fd, &header, MSG_CMSG_CLOEXEC));
+
+    jint file = -1;
+    for (cmsghdr* attached = length < 0 ? nullptr : CMSG_FIRSTHDR(&header); attached;
+         attached = CMSG_NXTHDR(&header, attached)) {
+        if (attached->cmsg_level != SOL_SOCKET || attached->cmsg_type != SCM_RIGHTS) continue;
+        // The space is rounded up, so a second one can fit.
+        for (size_t at = 0; at + sizeof(int) <= attached->cmsg_len - CMSG_LEN(0); at += sizeof(int)) {
+            int received;
+            memcpy(&received, CMSG_DATA(attached) + at, sizeof(int));
+            if (file < 0) file = received;
+            else close(received);
+        }
+    }
+    env->SetIntArrayRegion(jfile, 0, 1, &file);
+    return length;
 }
 
 EXPORT(jint, send)(JNIEnv* env, jclass, jint fd, jobject buffer, jint length) {

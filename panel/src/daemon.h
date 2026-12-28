@@ -2,6 +2,7 @@
 #pragma once
 
 #include <QDBusPendingCall>
+#include <QElapsedTimer>
 #include <QObject>
 #include <QStringList>
 #include <QThread>
@@ -30,8 +31,14 @@ class Daemon : public QObject
     /// What is wrong, for people, or empty.
     Q_PROPERTY(QString problem READ problem NOTIFY statusChanged)
     Q_PROPERTY(int cores READ cores CONSTANT)
+    /// What Android does with the CPU, as of the last measureCpu(): "allowed" and "busy" are numbers of cores, and
+    /// "asleep" is true if it's frozen. Empty if it isn't running. "busy" is missing until the second measurement.
+    Q_PROPERTY(QVariantMap cpu READ cpu NOTIFY cpuChanged)
 
 public:
+    static const QString NAME;
+    static const QString PATH;
+
     enum State { Connecting, Running, Stopped };
     Q_ENUM(State)
 
@@ -44,10 +51,19 @@ public:
     QString android() const { return m_android; }
     QString problem() const { return m_problem; }
     static int cores() { return QThread::idealThreadCount(); }
+    QVariantMap cpu() const { return m_cpu; }
+
+    using Handler = std::function<void(const QDBusMessage &)>;
+    using ErrorHandler = std::function<void(const QString &)>;
+
+    /// Calls a method that has no time limit, without knowing whether the daemon runs. The context's end ends the wait.
+    static void ask(const QString &method, const QVariantList &arguments, QObject *context, const Handler &onReply,
+                    const ErrorHandler &onError);
 
     /// Asks the daemon for everything. The desktop starts it for this if it isn't running.
     Q_INVOKABLE void load();
     Q_INVOKABLE void startAndroid();
+    Q_INVOKABLE void measureCpu();
     Q_INVOKABLE void set(const QString &key, const QVariant &value);
     /// The window is the one that was clicked, which allows the app to come to the front.
     Q_INVOKABLE void open(const QString &package, QWindow *window);
@@ -61,6 +77,7 @@ Q_SIGNALS:
     void settingsChanged();
     void appsChanged();
     void statusChanged();
+    void cpuChanged();
     void failed(const QString &message);
 
 private Q_SLOTS:
@@ -69,8 +86,6 @@ private Q_SLOTS:
     void loadStatus();
 
 private:
-    using Handler = std::function<void(const QDBusMessage &)>;
-
     void call(const QString &method, const QVariantList &arguments, const Handler &onReply = {});
     void setState(State state);
 
@@ -80,4 +95,8 @@ private:
     QVariantMap m_apps;
     QString m_android;
     QString m_problem;
+    QVariantMap m_cpu;
+    /// Computing time that Android had used at the last measurement, in microseconds, and when that was.
+    qulonglong m_cpuUsed = 0;
+    QElapsedTimer m_cpuMeasured;
 };
