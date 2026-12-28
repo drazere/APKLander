@@ -14,7 +14,8 @@ What works, on Wayland desktops with Waydroid 1.6:
   that need Google's services. Or Google's own Play Store and services instead
 - Android wakes up when an app opens
 - Installed apps are in the desktop's app menu, with their own icons and a small Android badge. The apps that came with
-  Android can be there too
+  Android can be there too. Waydroid's own entries for apps are hidden, because they open Android's whole screen. To get
+  one back, set `NoDisplay=false` in `~/.local/share/applications/waydroid.NAME.desktop`
 - Apps follow the desktop's dark mode and this computer's time zone
 - The internet can be turned off for one app or for all of them
 - The camera, microphone and location can be turned off for all apps

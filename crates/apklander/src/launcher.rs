@@ -86,7 +86,22 @@ impl Launcher {
         // Even if something below fails, an older entry still works.
         self.listed.insert(package.into(), Details { name: clean_name(label, package), system, abi });
         replace_if_changed(&self.icon(package), &read_icon(icon)?)?;
-        self.write_entry(package, clean_name(label, package), system, self.choice(package, system))
+        self.write_entry(package, clean_name(label, package), system, self.choice(package, system))?;
+        self.hide_waydroid_entry(package, &clean_name(label, package))
+    }
+
+    /// Waydroid adds every app to the menu as well, and those entries open Android's whole screen. It may only do so
+    /// after this, but then it keeps what the file already says about being hidden.
+    fn hide_waydroid_entry(&self, package: &str, name: &str) -> Result<()> {
+        let path = self.entries.join(format!("waydroid.{package}.desktop"));
+        let entry = match fs::read_to_string(&path) {
+            Ok(entry) => hide(&entry),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Some(format!("[Desktop Entry]\nNoDisplay=true\nType=Application\nName={}\n", escape(name)))
+            }
+            Err(error) => return Err(error.into()),
+        };
+        entry.map_or(Ok(()), |entry| Ok(replace_if_changed(&path, entry.as_bytes())?))
     }
 
     /// Shows the apps that came with Android in the menu or hides them. Returns whether that changed anything.
@@ -225,6 +240,17 @@ fn choice(entry: &str, system: bool) -> Option<bool> {
     get(CHOSEN).unwrap_or(hidden != system).then_some(!hidden)
 }
 
+/// Hides an entry from the menu. `None` if it already says whether it's hidden, because people can choose that.
+fn hide(entry: &str) -> Option<String> {
+    const GROUP: &str = "[Desktop Entry]\n";
+    let start = entry.find(GROUP)? + GROUP.len();
+    let mut lines = entry[start..].lines().take_while(|line| !line.starts_with('['));
+    if lines.any(|line| line.split('=').next().is_some_and(|key| key.trim() == "NoDisplay")) {
+        return None;
+    }
+    Some(format!("{}NoDisplay=true\n{}", &entry[..start], &entry[start..]))
+}
+
 /// Backslashes start escape sequences in desktop entries.
 fn escape(value: &str) -> String {
     value.replace('\\', r"\\")
@@ -314,6 +340,17 @@ mod tests {
     }
 
     #[test]
+    fn hides_entries() {
+        let action = "[Desktop Action a]\nNoDisplay=false\n";
+        let entry = format!("[Desktop Entry]\nName=One\n\n{action}");
+        let hidden = format!("[Desktop Entry]\nNoDisplay=true\nName=One\n\n{action}");
+        assert_eq!(hide(&entry), Some(hidden.clone()));
+        assert_eq!(hide(&hidden), None);
+        assert_eq!(hide("[Desktop Entry]\nName=One\nNoDisplay = false\n"), None);
+        assert_eq!(hide("something else"), None);
+    }
+
+    #[test]
     fn follows_the_list_of_apps() {
         let folder = std::env::temp_dir().join(format!("apklander-test-{}", std::process::id()));
         let (entries, icons) = (folder.join("applications"), folder.join("icons"));
@@ -328,12 +365,17 @@ mod tests {
             apps: Apps::new(),
             listed: Apps::new(),
         };
+        // Waydroid already has an entry for one of them.
+        let waydroid = ["waydroid.org.one.desktop", "waydroid.org.two.desktop"];
+        fs::write(entries.join(waydroid[0]), "[Desktop Entry]\nExec=waydroid\n").unwrap();
         launcher.add("org.one", "One", false, String::new(), icon(&folder, PNG)).unwrap();
         launcher.add("org.two", "Two", true, String::new(), icon(&folder, PNG)).unwrap();
         launcher.finish().unwrap();
         let (one, two) = (app_id("org.one") + ".desktop", app_id("org.two") + ".desktop");
-        assert_eq!(files(&entries), ["firefox.desktop", &one, &two]);
-        let hidden = |name| fs::read_to_string(entries.join(name)).unwrap().contains("\nNoDisplay=true\n");
+        assert_eq!(files(&entries), ["firefox.desktop", &one, &two, waydroid[0], waydroid[1]]);
+        let hidden =
+            |name: &str| fs::read_to_string(entries.join(name)).unwrap().contains("\nNoDisplay=true\n");
+        assert!(waydroid.iter().all(|name| hidden(name)));
         assert_eq!((hidden(&one), hidden(&two)), (false, true));
 
         // The setting is about apps that came with Android, unless the user has chosen something for one.
@@ -359,7 +401,8 @@ mod tests {
         // An icon that can't be used is an error, but the app is still installed.
         assert!(launcher.add("org.one", "One", false, String::new(), icon(&folder, b"<svg>")).is_err());
         launcher.finish().unwrap();
-        assert_eq!(files(&entries), ["firefox.desktop", &one]);
+        // Waydroid removes its own entries.
+        assert_eq!(files(&entries), ["firefox.desktop", &one, waydroid[0], waydroid[1]]);
         assert_eq!(files(&icons), ["org.one.png"]);
         fs::remove_dir_all(folder).unwrap();
     }

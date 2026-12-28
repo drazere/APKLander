@@ -175,6 +175,13 @@ testers.runNixOSTest {
         runs("arm32", "native code for arm,")
         machine.wait_until_succeeds(f"grep NoDisplay=false {entries}.{TEST_APP}.arm.desktop", timeout=30)
 
+    with subtest("Waydroid's own entries for apps are hidden"):
+        for package in [f"{TEST_APP}.arm", "com.android.calculator2"]:
+            entry = f"~alice/.local/share/applications/waydroid.{package}.desktop"
+            # Both Waydroid and APKLander have changed this file.
+            machine.wait_until_succeeds(f"grep 'Exec=waydroid app launch' {entry}", timeout=30)
+            machine.succeed(f"grep -x NoDisplay=true {entry}")
+
     with subtest("Apps in several parts can be installed"):
         # Android's users can't read this one, so it has to be copied.
         machine.succeed("install -m 600 -o alice /etc/test-apps/parts.xapk /tmp/private.xapk")
