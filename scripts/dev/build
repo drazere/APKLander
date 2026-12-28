@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Build everything on the build host and put the results in dist/. See scripts/remote.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+source .build-host
+target=x86_64-unknown-linux-musl/release
+mkdir -p dist
+
+scripts/remote default 'cargo build --release --bin apklander' &
+rust=$!
+sleep 2 # Lets the first one finish sending the source.
+scripts/remote android bridge/build.sh
+wait $rust
+
+# A running program can't be overwritten, but it can be replaced.
+rm -f dist/apklander
+scp -q "$BUILD_HOST:$BUILD_ROOT/out/cargo/$target/apklander" \
+  "$BUILD_HOST:$BUILD_ROOT/out/bridge/bridge.jar" "$BUILD_HOST:$BUILD_ROOT/out/bridge/libbridge.so" dist/
+ls -l dist

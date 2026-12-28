@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What a window system has to provide. Nothing outside a backend may use its types, so that X11 can be
+//! added next to Wayland later.
+
+use std::{
+    os::fd::{BorrowedFd, OwnedFd},
+    time::Duration,
+};
+
+use crate::Result;
+
+pub type WindowId = u32;
+pub type BufferId = u64;
+
+/// An app frame in GPU memory.
+#[derive(Debug)]
+pub struct Buffer {
+    pub width: u32,
+    pub height: u32,
+    /// The pixel format, as a DRM fourcc code.
+    pub fourcc: u32,
+    pub modifier: u64,
+    pub planes: Vec<Plane>,
+}
+
+#[derive(Debug)]
+pub struct Plane {
+    pub fd: OwnedFd,
+    pub offset: u32,
+    pub stride: u32,
+}
+
+/// Positions are in physical pixels from the window's top left corner.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Event {
+    /// Also sent once the window is first given a size. `width` and `height` are in physical pixels.
+    Resized {
+        window: WindowId,
+        width: u32,
+        height: u32,
+        scale: f64,
+    },
+    CloseRequested {
+        window: WindowId,
+    },
+    BufferReleased {
+        window: WindowId,
+        buffer: BufferId,
+    },
+    KeyboardFocus {
+        window: WindowId,
+        focused: bool,
+    },
+    /// `code` is a Linux input event code. Keys repeat at the speed set in the desktop.
+    Key {
+        window: WindowId,
+        code: u32,
+        action: KeyAction,
+    },
+    Locks {
+        caps: bool,
+        num: bool,
+    },
+    PointerMoved {
+        window: WindowId,
+        x: f32,
+        y: f32,
+    },
+    PointerLeft {
+        window: WindowId,
+    },
+    /// `button` is a Linux input event code.
+    Button {
+        window: WindowId,
+        button: u32,
+        pressed: bool,
+    },
+    /// In wheel clicks. Positive is right and up.
+    Scrolled {
+        window: WindowId,
+        horizontal: f32,
+        vertical: f32,
+    },
+    Touch {
+        window: WindowId,
+        id: i32,
+        phase: TouchPhase,
+        x: f32,
+        y: f32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum KeyAction {
+    Release,
+    Press,
+    Repeat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TouchPhase {
+    Down,
+    Move,
+    Up,
+    /// Every finger on the window is cancelled. `id` and the position mean nothing.
+    Cancel,
+}
+
+pub trait Backend {
+    /// Waits until there are new events, one of `others` is readable, or time runs out. Returns which of
+    /// `others` are readable.
+    fn wait(&mut self, others: &[BorrowedFd<'_>], timeout: Option<Duration>) -> Result<Vec<bool>>;
+
+    fn take_events(&mut self) -> Vec<Event>;
+
+    /// Opens a window. It appears once it has been resized and shown a buffer.
+    fn open(&mut self, window: WindowId, title: &str, app_id: &str);
+
+    fn set_title(&mut self, window: WindowId, title: &str);
+
+    fn close(&mut self, window: WindowId);
+
+    /// Makes a buffer known. The backend can forget buffers whose size differs from the newest one.
+    fn add_buffer(&mut self, window: WindowId, id: BufferId, buffer: Buffer);
+
+    /// Shows a known buffer. `BufferReleased` follows when it's no longer needed.
+    fn show(&mut self, window: WindowId, buffer: BufferId);
+}

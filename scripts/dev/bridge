@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Development helper: run the bridge inside Android through ADB, without installing it.
+#
+#   scripts/dev/bridge [DIR]   DIR holds bridge.jar and libbridge.so, by default dist/
+#
+# It runs until you press Ctrl+C. Waydroid has to be running. The first time, Android asks for permission in
+# Waydroid's own window, which "waydroid show-full-ui" opens.
+set -euo pipefail
+dir=$(realpath "${1:-$(dirname "$0")/../../dist}")
+remote=/data/local/tmp/apklander
+main=io.github.drazere.apklander.bridge.MainKt
+
+if ! command -v adb >/dev/null; then
+  exec nix shell nixpkgs#android-tools -c "$0" "$dir"
+fi
+
+# Waydroid may have frozen Android, and then ADB can't connect.
+busctl --system call id.waydro.Container /ContainerManager id.waydro.ContainerManager Unfreeze
+address=$(waydroid status | sed -n 's/^IP address:[[:space:]]*//p')
+[ -n "$address" ] || { echo "Waydroid isn't running. Start it with: waydroid session start" >&2; exit 1; }
+export ANDROID_SERIAL=$address:5555
+if [ "$(timeout 3 adb get-state 2>/dev/null)" != device ]; then
+  adb disconnect "$ANDROID_SERIAL" >/dev/null 2>&1 || true
+  timeout 10 adb connect "$ANDROID_SERIAL" >/dev/null
+  timeout 60 adb wait-for-device
+fi
+
+adb shell "mkdir -p $remote && chmod 755 $remote"
+adb push "$dir/bridge.jar" "$dir/libbridge.so" "$remote/" >/dev/null
+# Other apps can reach this folder, and must not be able to replace what runs from it.
+adb shell "chmod 644 $remote/bridge.jar $remote/libbridge.so"
+
+stop() { adb shell "pkill -f '^app_process / $main'" || true; }
+# Closing ADB doesn't stop what it started, so an older bridge could still be running.
+stop
+trap stop EXIT
+trap exit INT TERM
+# The user who started the Waydroid session is the only one who may connect.
+adb shell "CLASSPATH=$remote/bridge.jar exec app_process / $main \
+  $remote/libbridge.so $remote/bridge.sock \$(getprop waydroid.host.uid)" &
+wait $!

@@ -25,8 +25,10 @@ set -euo pipefail
 export HOME=$R/home XDG_CACHE_HOME=$R/cache TMPDIR=$R/tmp CARGO_HOME=$R/cache/cargo
 # Outside src, because Nix copies src into its store on every run.
 export CARGO_TARGET_DIR=$R/out/cargo OUT=$R/out
+# Rust puts source paths into programs. This keeps the build host's folders out of them.
+export RUSTFLAGS="--remap-path-prefix=$CARGO_HOME=/cargo --remap-path-prefix=$R/src=/src"
 mkdir -p "$HOME" "$XDG_CACHE_HOME" "$TMPDIR" "$OUT"
 cd "$R/src"
-nix --store "$R/nix-store" develop "path:$R/src#$SHELL_NAME" -c bash -c "$CMD" </dev/null
+nix --store "$R/nix-store" develop "path:$R/src#$SHELL_NAME" -c bash -o pipefail -c "$CMD" </dev/null
 REMOTE
 } | ssh -o BatchMode=yes "$BUILD_HOST" bash -s

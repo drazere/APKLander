@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.drazere.apklander.bridge
+
+import android.hardware.HardwareBuffer
+import java.nio.ByteBuffer
+
+/** Implemented in native/bridge.cpp. Failures are returned as negative errno values. */
+internal object Native {
+    @JvmStatic external fun listen(path: String): Int
+
+    /** Waits for a client that runs as [uid]. Anyone else is disconnected. */
+    @JvmStatic external fun accept(server: Int, uid: Int): Int
+
+    /** Reads one packet into [buffer], which must be direct. Returns its length, or 0 at the end. */
+    @JvmStatic external fun receive(fd: Int, buffer: ByteBuffer): Int
+
+    @JvmStatic external fun send(fd: Int, buffer: ByteBuffer, length: Int): Int
+
+    /** Stays the same for as long as the buffer exists. */
+    @JvmStatic external fun bufferId(buffer: HardwareBuffer): Long
+
+    /** Sends the "New buffer" message. */
+    @JvmStatic external fun announceBuffer(fd: Int, window: Int, buffer: HardwareBuffer): Int
+
+    @JvmStatic external fun close(fd: Int)
+}

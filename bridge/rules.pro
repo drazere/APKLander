@@ -1,0 +1,4 @@
+-dontobfuscate
+-keep class io.github.drazere.apklander.bridge.MainKt { public static void main(java.lang.String[]); }
+-keepclasseswithmembers class * { native <methods>; }
+-dontwarn **

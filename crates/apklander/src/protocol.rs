@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The messages between the daemon and the Android bridge. Described in docs/protocol.md.
+
+use std::os::fd::OwnedFd;
+
+use crate::{
+    Result,
+    window::{Buffer, BufferId, KeyAction, Plane, TouchPhase, WindowId},
+};
+
+pub const VERSION: u32 = 1;
+
+/// A generous limit for one message. File descriptors don't count.
+pub const MAX_MESSAGE: usize = 4096;
+pub const MAX_PLANES: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DisplaySize {
+    pub width: u32,
+    pub height: u32,
+    pub dpi: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ToBridge<'a> {
+    Hello { version: u32 },
+    Open { window: WindowId, size: DisplaySize, package: &'a str },
+    Resize { window: WindowId, size: DisplaySize },
+    Close { window: WindowId },
+    Release { window: WindowId, buffer: BufferId },
+    Touch { window: WindowId, phase: TouchPhase, id: u32, x: f32, y: f32 },
+    Hover { window: WindowId, inside: bool, x: f32, y: f32 },
+    Scroll { window: WindowId, x: f32, y: f32, horizontal: f32, vertical: f32 },
+    Key { window: WindowId, action: KeyAction, keycode: u32, meta: u32 },
+    Focus { window: WindowId },
+}
+
+#[derive(Debug)]
+pub enum FromBridge {
+    Hello { version: u32 },
+    Opened { window: WindowId, label: String },
+    NewBuffer { window: WindowId, id: BufferId, buffer: Buffer },
+    Show { window: WindowId, buffer: BufferId },
+    Closed { window: WindowId },
+    Failed { window: WindowId, message: String },
+}
+
+impl ToBridge<'_> {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Writer(Vec::with_capacity(64));
+        match *self {
+            Self::Hello { version } => out.u32(1).u32(version),
+            Self::Open { window, size, package } => out.u32(2).u32(window).size(size).text(package),
+            Self::Resize { window, size } => out.u32(3).u32(window).size(size),
+            Self::Close { window } => out.u32(4).u32(window),
+            Self::Release { window, buffer } => out.u32(5).u32(window).u64(buffer),
+            Self::Touch { window, phase, id, x, y } => {
+                let phase = match phase {
+                    TouchPhase::Down => 0,
+                    TouchPhase::Move => 1,
+                    TouchPhase::Up => 2,
+                    TouchPhase::Cancel => 3,
+                };
+                out.u32(6).u32(window).u32(phase).u32(id).f32(x).f32(y)
+            }
+            Self::Hover { window, inside, x, y } => {
+                out.u32(7).u32(window).u32(if inside { 0 } else { 1 }).f32(x).f32(y)
+            }
+            Self::Scroll { window, x, y, horizontal, vertical } => {
+                out.u32(8).u32(window).f32(x).f32(y).f32(horizontal).f32(vertical)
+            }
+            Self::Key { window, action, keycode, meta } => {
+                let action = match action {
+                    KeyAction::Release => 0,
+                    KeyAction::Press => 1,
+                    KeyAction::Repeat => 2,
+                };
+                out.u32(9).u32(window).u32(action).u32(keycode).u32(meta)
+            }
+            Self::Focus { window } => out.u32(10).u32(window),
+        };
+        out.0
+    }
+}
+
+impl FromBridge {
+    pub fn decode(data: &[u8], fds: Vec<OwnedFd>) -> Result<Self> {
+        let mut data = Reader(data);
+        Ok(match data.u32()? {
+            1 => Self::Hello { version: data.u32()? },
+            2 => {
+                let (window, _display) = (data.u32()?, data.u32()?);
+                Self::Opened { window, label: data.text() }
+            }
+            3 => {
+                let (window, id) = (data.u32()?, data.u64()?);
+                let (width, height, fourcc) = (data.u32()?, data.u32()?, data.u32()?);
+                let (modifier, planes) = (data.u64()?, data.u32()? as usize);
+                if planes == 0 || planes > MAX_PLANES || planes != fds.len() {
+                    return Err(
+                        format!("buffer with {planes} planes and {} file descriptors", fds.len()).into()
+                    );
+                }
+                let planes = fds
+                    .into_iter()
+                    .map(|fd| Ok(Plane { fd, offset: data.u32()?, stride: data.u32()? }))
+                    .collect::<Result<_>>()?;
+                Self::NewBuffer { window, id, buffer: Buffer { width, height, fourcc, modifier, planes } }
+            }
+            4 => Self::Show { window: data.u32()?, buffer: data.u64()? },
+            5 => Self::Closed { window: data.u32()? },
+            6 => Self::Failed { window: data.u32()?, message: data.text() },
+            other => return Err(format!("unknown message type {other} from the bridge").into()),
+        })
+    }
+}
+
+struct Writer(Vec<u8>);
+
+impl Writer {
+    fn u32(&mut self, value: u32) -> &mut Self {
+        self.0.extend(value.to_le_bytes());
+        self
+    }
+
+    fn u64(&mut self, value: u64) -> &mut Self {
+        self.0.extend(value.to_le_bytes());
+        self
+    }
+
+    fn f32(&mut self, value: f32) -> &mut Self {
+        self.0.extend(value.to_le_bytes());
+        self
+    }
+
+    fn size(&mut self, size: DisplaySize) -> &mut Self {
+        self.u32(size.width).u32(size.height).u32(size.dpi)
+    }
+
+    fn text(&mut self, text: &str) -> &mut Self {
+        self.0.extend(text.as_bytes());
+        self
+    }
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    fn bytes<const N: usize>(&mut self) -> Result<[u8; N]> {
+        let (bytes, rest) = self.0.split_first_chunk().ok_or("message from the bridge is too short")?;
+        self.0 = rest;
+        Ok(*bytes)
+    }
+
+    fn u32(&mut self) -> Result<u32> {
+        Ok(u32::from_le_bytes(self.bytes()?))
+    }
+
+    fn u64(&mut self) -> Result<u64> {
+        Ok(u64::from_le_bytes(self.bytes()?))
+    }
+
+    fn text(&mut self) -> String {
+        String::from_utf8_lossy(std::mem::take(&mut self.0)).into_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(words: &[u32]) -> Vec<u8> {
+        words.iter().flat_map(|w| w.to_le_bytes()).collect()
+    }
+
+    fn fd() -> OwnedFd {
+        std::fs::File::open("/dev/null").unwrap().into()
+    }
+
+    #[test]
+    fn encodes_open() {
+        let size = DisplaySize { width: 900, height: 1200, dpi: 240 };
+        let mut expected = words(&[2, 7, 900, 1200, 240]);
+        expected.extend(b"org.example");
+        assert_eq!(ToBridge::Open { window: 7, size, package: "org.example" }.encode(), expected);
+    }
+
+    #[test]
+    fn encodes_64_bit_buffer_ids() {
+        let message = ToBridge::Release { window: 1, buffer: 0x0000_0002_0000_0003 };
+        assert_eq!(message.encode(), words(&[5, 1, 3, 2]));
+    }
+
+    #[test]
+    fn decodes_a_buffer_with_two_planes() {
+        let data = words(&[3, 1, 9, 8, 640, 480, 0x3432_4241, 2, 0x0100_0000, 2, 0, 2560, 4096, 64]);
+        let FromBridge::NewBuffer { window, id, buffer } =
+            FromBridge::decode(&data, vec![fd(), fd()]).unwrap()
+        else {
+            panic!("wrong message");
+        };
+        assert_eq!((window, id), (1, 8 << 32 | 9));
+        assert_eq!((buffer.width, buffer.height, buffer.modifier), (640, 480, 0x0100_0000_0000_0002));
+        let planes: Vec<_> = buffer.planes.iter().map(|p| (p.offset, p.stride)).collect();
+        assert_eq!(planes, [(0, 2560), (4096, 64)]);
+    }
+
+    #[test]
+    fn rejects_bad_messages() {
+        let missing_fd = words(&[3, 1, 9, 8, 640, 480, 0x3432_4241, 2, 0, 1, 0, 2560]);
+        assert!(FromBridge::decode(&missing_fd, vec![]).is_err());
+        assert!(FromBridge::decode(&words(&[4, 1, 5]), vec![]).is_err());
+        assert!(FromBridge::decode(&words(&[99]), vec![]).is_err());
+        assert!(FromBridge::decode(&[], vec![]).is_err());
+    }
+}
