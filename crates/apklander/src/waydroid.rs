@@ -11,7 +11,11 @@ use std::{
     time::Duration,
 };
 
-use zbus::{blocking::Connection, proxy::MethodFlags};
+use zbus::{
+    blocking::{Connection, Proxy},
+    proxy::MethodFlags,
+    zvariant::DynamicDeserialize,
+};
 
 use crate::{Result, dbus::Reply};
 
@@ -68,9 +72,15 @@ pub fn start() -> Result<JoinHandle<()>> {
     Ok(thread::spawn(move || drop(session.wait())))
 }
 
-pub fn state() -> Result<State> {
-    let session: HashMap<String, String> = match call("GetSession") {
-        Ok(answer) => answer.body().deserialize()?,
+/// With `wake_service`, Waydroid's service is started for this if it isn't running. Otherwise it's left alone, because
+/// it may be in the middle of an update, and would come back with its old files.
+pub fn state(wake_service: bool) -> Result<State> {
+    let answer = match container()? {
+        container if wake_service => container.call("GetSession", &()),
+        container => call(&container, "GetSession"),
+    };
+    let session: HashMap<String, String> = match answer {
+        Ok(session) => session,
         Err(error) if is_not_downloaded(&error) => return Ok(State::NotDownloaded),
         Err(error) => return Ok(State::Unreachable(format!("can't reach Waydroid's service: {error}"))),
     };
@@ -91,28 +101,28 @@ pub fn state() -> Result<State> {
 
 /// Waydroid freezes Android while none of its own windows are open. Does nothing if Android is running.
 pub fn unfreeze() -> Result<()> {
-    call("Unfreeze").map_err(|error| format!("can't wake Android up: {error}"))?;
+    call::<()>(&container()?, "Unfreeze").map_err(|error| format!("can't wake Android up: {error}"))?;
     Ok(())
 }
 
 pub fn freeze() -> Result<()> {
-    call("Freeze").map_err(|error| format!("can't freeze Android: {error}"))?;
+    call::<()>(&container()?, "Freeze").map_err(|error| format!("can't freeze Android: {error}"))?;
     Ok(())
 }
 
 pub fn is_frozen() -> Result<bool> {
-    Ok(matches!(state()?, State::Frozen))
+    Ok(matches!(state(false)?, State::Frozen))
 }
 
-fn call(method: &str) -> zbus::Result<zbus::Message> {
-    let interface = Some("id.waydro.ContainerManager");
-    Connection::system()?.call_method(
-        Some("id.waydro.Container"),
-        "/ContainerManager",
-        interface,
-        method,
-        &(),
-    )
+fn container() -> zbus::Result<Proxy<'static>> {
+    let bus = Connection::system()?;
+    Proxy::new(&bus, "id.waydro.Container", "/ContainerManager", "id.waydro.ContainerManager")
+}
+
+/// Calls a method without starting Waydroid's service.
+fn call<T: for<'a> DynamicDeserialize<'a>>(container: &Proxy, method: &str) -> zbus::Result<T> {
+    let answer = container.call_with_flags(method, MethodFlags::NoAutoStart.into(), &())?;
+    answer.ok_or(zbus::Error::InvalidReply)
 }
 
 fn is_not_downloaded(error: &zbus::Error) -> bool {
@@ -180,7 +190,7 @@ fn limit_cores(cores: usize) -> Result<()> {
         Err(_) if cores == 0 => return Ok(()),
         result => result.map_err(|e| format!("this computer's control groups don't allow it: {e}"))?,
     };
-    let systemd = zbus::blocking::Proxy::new(
+    let systemd = Proxy::new(
         &Connection::system()?,
         "org.freedesktop.systemd1",
         "/org/freedesktop/systemd1",

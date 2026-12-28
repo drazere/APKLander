@@ -51,7 +51,7 @@ pub fn find(start: bool, queue: Queue) {
 
 fn wait_for_download() {
     while !waydroid::bridge_is_installed()
-        || matches!(waydroid::state(), Ok(State::NotDownloaded | State::Unreachable(_)) | Err(_))
+        || matches!(waydroid::state(true), Ok(State::NotDownloaded | State::Unreachable(_)) | Err(_))
     {
         thread::sleep(DOWNLOAD_INTERVAL);
     }
@@ -63,7 +63,7 @@ fn wait_for_bridge(start: bool) -> Result<Option<Found>> {
     let mut was_frozen = false;
     let begin = Instant::now();
     while begin.elapsed() < START_LIMIT {
-        match waydroid::state()? {
+        match waydroid::state(start)? {
             State::Running => {
                 if let Ok(bridge) = Bridge::connect(&socket) {
                     return Ok(Some(Found { bridge, was_frozen }));
