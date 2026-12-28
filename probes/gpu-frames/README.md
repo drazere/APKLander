@@ -8,3 +8,6 @@ buffers, without being copied?
 - `host/` receives the handles and gives them to the compositor through `linux-dmabuf`.
 
 This is throwaway test code. `run.sh` builds nothing; build with `scripts/remote` first.
+
+**Result, 2026-12-28:** yes. 59 frames per second at 1000×1400 on integrated graphics, with the host
+side using about 0.25% of one CPU core.
