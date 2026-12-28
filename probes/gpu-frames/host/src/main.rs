@@ -212,6 +212,8 @@ fn main() -> Result<()> {
     let mut frames = 0u32;
     let start = Instant::now();
     let mut first_frame = None;
+    let mut second = (0, 0u32); // which second, frames in it
+    let mut per_second = Vec::new();
 
     while !app.closed && start.elapsed() < run_for {
         queue.dispatch_pending(&mut app)?;
@@ -301,9 +303,17 @@ fn main() -> Result<()> {
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         surface.commit();
         frames += 1;
+        let now = start.elapsed().as_secs();
+        if now != second.0 {
+            per_second.push(second.1);
+            per_second.resize(now as usize, 0);
+            second = (now, 0);
+        }
+        second.1 += 1;
         first_frame.get_or_insert_with(|| start.elapsed());
     }
 
+    println!("frames in each second: {per_second:?}");
     println!(
         "frames={frames} buffers={} released={} first_frame={first_frame:?} ran_for={:?}",
         buffers.len(),

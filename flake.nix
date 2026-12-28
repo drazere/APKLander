@@ -54,6 +54,7 @@
           packages = [
             android.androidsdk
             pkgs.jdk17_headless
+            pkgs.kotlin
           ];
           ANDROID_HOME = sdk;
           ANDROID_NDK_ROOT = "${sdk}/ndk-bundle";
