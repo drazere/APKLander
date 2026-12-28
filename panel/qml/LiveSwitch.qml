@@ -14,7 +14,8 @@ FormCard.FormSwitchDelegate {
     checked: current
     // The first click removes the binding above.
     onCurrentChanged: checked = current
-    onClicked: changeRequested(checked)
+    // Not onClicked, because the second click of a double click changes the switch without it.
+    onToggled: changeRequested(checked)
 
     Connections {
         target: Daemon
