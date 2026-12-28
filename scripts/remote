@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Run a command on the build host, inside one of the flake's dev shells.
+#
+#   scripts/remote default 'cargo build --release'
+#   scripts/remote android 'android/build.sh'
+#
+# Reads BUILD_HOST and BUILD_ROOT from .build-host (not tracked). Everything on the
+# build host, including the Nix store and all caches, stays inside BUILD_ROOT.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source .build-host
+: "${BUILD_HOST:?}" "${BUILD_ROOT:?}"
+shell=$1
+shift
+
+# Only files git knows about are sent. Build output on the host is left alone.
+git ls-files -z --cached --others --exclude-standard |
+  tar --null --ignore-failed-read -czf - -T - |
+  ssh -o BatchMode=yes "$BUILD_HOST" "mkdir -p '$BUILD_ROOT/src'; tar -C '$BUILD_ROOT/src' -xzf -"
+
+{
+  printf 'R=%q SHELL_NAME=%q CMD=%q\n' "$BUILD_ROOT" "$shell" "$*"
+  cat <<'REMOTE'
+set -euo pipefail
+export HOME=$R/home XDG_CACHE_HOME=$R/cache TMPDIR=$R/tmp CARGO_HOME=$R/cache/cargo
+# Outside src, because Nix copies src into its store on every run.
+export CARGO_TARGET_DIR=$R/out/cargo OUT=$R/out
+mkdir -p "$HOME" "$XDG_CACHE_HOME" "$TMPDIR" "$OUT"
+cd "$R/src"
+nix --store "$R/nix-store" develop "path:$R/src#$SHELL_NAME" -c bash -c "$CMD" </dev/null
+REMOTE
+} | ssh -o BatchMode=yes "$BUILD_HOST" bash -s

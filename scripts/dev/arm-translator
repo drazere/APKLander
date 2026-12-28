@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Development helper: add Google's ARM translator (libndk) to the local Waydroid, or remove it.
+#
+#   scripts/dev/arm-translator install
+#   scripts/dev/arm-translator remove
+#
+# Run it as your normal user in a terminal. It asks for your password for the steps that need root:
+#   - copy files into (or delete them from) /var/lib/waydroid/overlay/system
+#   - edit the [properties] section of /var/lib/waydroid/waydroid.cfg (a backup is kept next to it)
+#   - run "waydroid upgrade --offline", which applies those properties
+# Android is stopped first. App data isn't touched.
+#
+# It also adds a small init file that sets a property at boot, to test that the overlay can start
+# things inside Android.
+set -euo pipefail
+
+commit=68734c52556d3d7a6db34c603dd9276915c29f2f
+sha256=a142d1586c9eafb5edf62277110f2128bc03066179a6783bcaa33ee322e1cbd0
+url=https://github.com/supremegamers/vendor_google_proprietary_ndk_translation-prebuilt/archive/$commit.zip
+
+overlay=/var/lib/waydroid/overlay/system
+config=/var/lib/waydroid/waydroid.cfg
+hook=$overlay/etc/init/apklander-test.rc
+
+# ARM programs (as opposed to ARM libraries inside apps) would need the translator registered with
+# binfmt_misc. The container shares that with the host, so it is left out on purpose.
+properties='ro.product.cpu.abilist = x86_64,x86,arm64-v8a,armeabi-v7a,armeabi
+ro.product.cpu.abilist32 = x86,armeabi-v7a,armeabi
+ro.product.cpu.abilist64 = x86_64,arm64-v8a
+ro.dalvik.vm.native.bridge = libndk_translation.so
+ro.dalvik.vm.isa.arm = x86
+ro.dalvik.vm.isa.arm64 = x86_64'
+
+[ "$(id -u)" != 0 ] || { echo "Run this as your normal user, not with sudo." >&2; exit 1; }
+
+edit_config() { # $1: properties to add, may be empty
+  sudo cp --update=none "$config" "$config.apklander-backup"
+  local new
+  new=$(awk -v add="$1" '
+    /^ro\.(product\.cpu\.abilist|dalvik\.vm\.(native\.bridge|isa\.arm))/ { next }
+    { print }
+    /^\[properties\]$/ && add != "" { print add }' "$config")
+  grep -q '^\[properties\]$' <<<"$new" || { echo "Unexpected $config, not changing it." >&2; exit 1; }
+  sudo tee "$config" >/dev/null <<<"$new"
+}
+
+remove_files() {
+  sudo rm -rf "$overlay"/{bin/arm,bin/arm64,lib/arm,lib64/arm64}
+  sudo rm -f "$overlay"/lib/libndk_translation* "$overlay"/lib64/libndk_translation* \
+    "$overlay"/etc/{ld.config.arm.txt,ld.config.arm64.txt,cpuinfo.arm.txt,cpuinfo.arm64.txt} "$hook"
+}
+
+case ${1:-} in
+install)
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  zip=${LIBNDK_ZIP:-$tmp/libndk.zip}
+  [ -e "$zip" ] || curl -fL -o "$zip" "$url"
+  echo "$sha256  $zip" | sha256sum --check --quiet
+  nix shell nixpkgs#unzip -c unzip -q "$zip" -d "$tmp/x"
+  files=$tmp/x/vendor_google_proprietary_ndk_translation-prebuilt-$commit/prebuilts
+  rm -rf "$files"/etc/{binfmt_misc,init} "$files"/bin/ndk_translation_program_runner_binfmt_misc*
+  printf 'on property:sys.boot_completed=1\n    setprop apklander.overlay.test ok\n' >"$tmp/hook.rc"
+
+  waydroid session stop || true
+  remove_files
+  sudo mkdir -p "$overlay"
+  sudo cp -r --no-preserve=ownership "$files"/. "$overlay"/
+  sudo install -D -m 644 "$tmp/hook.rc" "$hook"
+  sudo find "$overlay" -type d -exec chmod 755 {} +
+  sudo find "$overlay" -type f -exec chmod 644 {} +
+  sudo find "$overlay/bin" -type f -exec chmod 755 {} +
+  edit_config "$properties"
+  ;;
+remove)
+  waydroid session stop || true
+  remove_files
+  edit_config ""
+  ;;
+*)
+  sed -n '2,15s/^# \{0,1\}//p' "$0"
+  exit 1
+  ;;
+esac
+
+sudo waydroid upgrade --offline
+echo "Done. Start Android again with: waydroid session start"
