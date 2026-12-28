@@ -10,7 +10,11 @@
   };
 
   outputs =
-    { nixpkgs, rust-overlay, ... }:
+    {
+      self,
+      nixpkgs,
+      rust-overlay,
+    }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs {
@@ -32,18 +36,26 @@
         targets = [ "x86_64-unknown-linux-musl" ];
       };
 
-      android = androidPkgs.androidenv.composeAndroidPackages {
-        # Android 13, the version Waydroid's current image is based on.
-        platformVersions = [ "33" ];
-        abiVersions = [ "x86_64" ];
-        includeNDK = true;
-        includeCmake = false;
-        includeEmulator = false;
-        includeSystemImages = false;
+      androidSdk = androidPkgs.callPackage ./nix/android-sdk.nix { };
+
+      packages = rec {
+        default = apklander;
+        apklander = pkgs.callPackage ./nix/package.nix {
+          inherit bridge panel;
+          setup = pkgs.callPackage ./nix/setup.nix { inherit bridge; };
+        };
+        bridge = androidPkgs.callPackage ./nix/bridge.nix { };
+        panel = pkgs.callPackage ./nix/panel.nix { };
       };
-      sdk = "${android.androidsdk}/libexec/android-sdk";
     in
     {
+      packages.${system} = packages;
+
+      nixosModules.default = import ./nix/module.nix { packages.${system} = packages; };
+
+      # Starts Android in a virtual machine: nix build .#checks.x86_64-linux.nixos -L
+      checks.${system}.nixos = pkgs.callPackage ./nix/test.nix { module = self.nixosModules.default; };
+
       devShells.${system} = {
         default = pkgs.mkShell {
           packages = [ rust ];
@@ -52,12 +64,12 @@
 
         android = pkgs.mkShell {
           packages = [
-            android.androidsdk
+            androidSdk
             pkgs.jdk17_headless
             pkgs.kotlin
           ];
-          ANDROID_HOME = sdk;
-          ANDROID_NDK_ROOT = "${sdk}/ndk-bundle";
+          ANDROID_HOME = "${androidSdk}/libexec/android-sdk";
+          ANDROID_NDK_ROOT = "${androidSdk}/libexec/android-sdk/ndk-bundle";
         };
 
         panel = pkgs.mkShell {

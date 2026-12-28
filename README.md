@@ -2,7 +2,7 @@
 
 Run Android apps as ordinary windows on a Wayland desktop, with no Android home screen.
 
-**Status:** early development. There is nothing to install yet, but apps already open in their own windows.
+**Status:** early development. There is a module for NixOS, and packages for other distributions are next.
 
 What works, on Wayland desktops with Waydroid 1.6:
 
@@ -14,10 +14,62 @@ What works, on Wayland desktops with Waydroid 1.6:
 - Apps follow the desktop's dark mode and this computer's time zone
 - The internet can be turned off for one app or for all of them
 - The camera, microphone and location can be turned off for all apps
+- The number of CPU cores Android may use can be limited
 - A settings panel for all of that, which can also stop, reset and uninstall apps
+- Android starts at login, or when it's first needed
 
 What doesn't yet: notifications, the clipboard, installing apps from the panel, keyboard layouts other than US, and
 title bars on GNOME.
+
+## NixOS
+
+Add the flake and its module to your configuration:
+
+```nix
+{
+  inputs.apklander.url = "github:drazere/APKLander";
+
+  outputs = { nixpkgs, apklander, ... }: {
+    nixosConfigurations.my-computer = nixpkgs.lib.nixosSystem {
+      modules = [
+        ./configuration.nix
+        apklander.nixosModules.default
+      ];
+    };
+  };
+}
+```
+
+Then turn it on. This also sets up Waydroid and downloads Android if that wasn't done before:
+
+```nix
+{
+  programs.apklander = {
+    enable = true;
+
+    # Everything below is optional.
+    autoStart = true;           # false: Android starts with the first app or the panel
+    armTranslator = "libndk";   # null: no ARM apps. Needs allowUnfree, because it belongs to Google
+    settingsPanel = true;
+    downloadAndroid = true;     # false: run "sudo waydroid init" yourself
+
+    # Whatever is set here can't be changed in the panel. Everything else can.
+    settings = {
+      appearance.dark_mode = "on";
+      devices.location = false;
+      performance.cores = 4;
+      apps."org.videolan.vlc".internet = false;
+    };
+  };
+}
+```
+
+`nixos-rebuild` checks the settings, so a typo is an error there. Updates and changes to the ARM translator restart
+Android. Turning APKLander off keeps your Android apps and their data. If you still use Waydroid without it, leave the
+module in place, because it then removes APKLander's files from Android.
+
+Building it from source downloads parts of the Android SDK, which has
+[its own license](https://developer.android.com/studio/terms).
 
 ## Trying it from source
 
@@ -32,11 +84,19 @@ nix develop -c cargo build --release
 scripts/dev/bridge build/bridge
 
 # In a second terminal, run the daemon. Then open apps from a third one.
+export APKLANDER_BRIDGE=~/.local/share/waydroid/data/local/tmp/apklander-dev/bridge.sock
 target/x86_64-unknown-linux-musl/release/apklander daemon
 target/x86_64-unknown-linux-musl/release/apklander run com.android.calculator2
 ```
 
-`scripts/dev/arm-translator install` adds the ARM translator to Waydroid. Read it first, because it uses root.
+To install the Android part instead, so that Android starts it by itself, also with the ARM translator:
+
+```sh
+cp setup/apklander.rc build/bridge/
+sudo setup/apklander-setup install --bridge build/bridge --arm-translator download
+```
+
+Read that script first, because it uses root. `sudo setup/apklander-setup remove` undoes it.
 
 The settings panel needs Qt 6.8 or newer, KDE Frameworks and Kirigami Addons:
 
@@ -56,17 +116,25 @@ dark_mode = "desktop"
 [devices]
 camera = false
 
+[performance]
+cores = 4
+
 [apps."org.videolan.vlc"]
 internet = false
 ```
+
+Settings in `/etc/apklander/config.toml` apply to everyone on the computer and can't be changed by them.
 
 | Folder | What it holds |
 |---|---|
 | `crates/apklander` | The daemon and the command line |
 | `crates/virtual-input` | A virtual mouse and keyboard for tests |
 | `bridge` | The part that runs inside Android |
+| `docs/protocol.md` | How the daemon and the bridge talk to each other |
 | `panel` | The settings panel |
-| `docs/protocol.md` | How those two talk to each other |
+| `setup` | What puts the bridge into Waydroid, as root |
+| `data` | Service files |
+| `nix` | Packages, the NixOS module and a test of it in a virtual machine |
 | `probes` | Early experiments |
 
 ## License

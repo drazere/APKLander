@@ -1,0 +1,205 @@
+# programs.apklander. `packages` are this flake's own, so that everything fits together.
+{ packages }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  inherit (lib)
+    mkEnableOption
+    mkIf
+    mkMerge
+    mkOption
+    types
+    ;
+  cfg = config.programs.apklander;
+  waydroid = config.virtualisation.waydroid.package;
+
+  setup = lib.getExe cfg.package.setup;
+  install = lib.escapeShellArgs (
+    [
+      setup
+      "install"
+    ]
+    ++ lib.optionals (cfg.armTranslator != null) [
+      "--arm-translator"
+      (pkgs.callPackage ./arm-translator.nix { } + "/prebuilts")
+    ]
+  );
+
+  # A setting that is left out can be changed in the panel.
+  setting =
+    type: description:
+    mkOption {
+      type = types.nullOr type;
+      default = null;
+      inherit description;
+    };
+  removeUnset = lib.converge (lib.filterAttrsRecursive (_: value: value != null && value != { }));
+in
+{
+  options.programs.apklander = {
+    enable = mkEnableOption "APKLander, which shows Android apps as normal windows. It turns on Waydroid as well";
+
+    package = mkOption {
+      type = types.package;
+      default = packages.${pkgs.stdenv.hostPlatform.system}.apklander;
+      defaultText = lib.literalMD "`apklander` from this flake";
+      description = "The APKLander package to use.";
+    };
+
+    autoStart = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Whether to start Android when you log in, so that apps open quickly. It needs about 1 GB of memory.
+
+        Otherwise Android starts when you open the first app or the settings panel, which then takes a while longer.
+      '';
+    };
+
+    settingsPanel = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Whether to install the settings panel.";
+    };
+
+    armTranslator = mkOption {
+      type = types.nullOr (types.enum [ "libndk" ]);
+      default = "libndk";
+      description = ''
+        What runs apps that were only made for ARM, which is most games and many others. `null` does without them.
+
+        libndk belongs to Google and isn't free software, so `nixpkgs.config` has to allow that, for example with
+        `allowUnfree = true`.
+      '';
+    };
+
+    downloadAndroid = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Whether to download Android, about 1 GB, if Waydroid doesn't have it yet. This is the same as running
+        `sudo waydroid init` once.
+      '';
+    };
+
+    settings = mkOption {
+      default = { };
+      description = ''
+        Settings for all users. Those that are set here can't be changed in the settings panel, all others can.
+      '';
+      example = lib.literalExpression ''
+        {
+          appearance.dark_mode = "on";
+          devices.location = false;
+          performance.cores = 4;
+          apps."org.videolan.vlc".internet = false;
+        }
+      '';
+      type = types.submodule {
+        options = {
+          appearance = {
+            dark_mode = setting (types.enum [
+              "desktop"
+              "on"
+              "off"
+            ]) "Whether apps are dark. `desktop` follows the desktop.";
+            text_size = setting (types.numbers.between 0.8 2) "Size of text in apps, where 1 is normal.";
+            timezone = setting types.str "Time zone of apps, like `Europe/Berlin`. `host` is this computer's.";
+            icon_badge = setting types.bool "Whether to mark the icons of Android apps.";
+          };
+          devices = {
+            microphone = setting types.bool "Whether apps can use the microphone.";
+            camera = setting types.bool "Whether apps can use the camera.";
+            location = setting types.bool "Whether apps can ask for the location.";
+          };
+          network.internet = setting types.bool "Whether apps can use the network.";
+          performance.cores = setting (types.either (types.enum [ "all" ]) types.ints.positive) ''
+            How many CPU cores Android may use, or `all`.
+          '';
+          apps = mkOption {
+            default = { };
+            description = "Settings of single apps, by package name.";
+            type = types.attrsOf (
+              types.submodule {
+                options.internet = setting types.bool "Whether this app can use the network.";
+              }
+            );
+          };
+        };
+      };
+    };
+  };
+
+  config = mkMerge [
+    (mkIf cfg.enable {
+      virtualisation.waydroid = {
+        enable = true;
+        # The other one needs iptables' old tables, which recent kernels don't have.
+        package = lib.mkDefault pkgs.waydroid-nftables;
+      };
+
+      environment.systemPackages = [
+        cfg.package
+        cfg.package.setup
+      ]
+      ++ lib.optional cfg.settingsPanel cfg.package.panel;
+      services.dbus.packages = [ cfg.package ];
+      security.polkit.enable = true;
+      systemd.packages = [
+        cfg.package
+        cfg.package.setup
+      ];
+
+      environment.etc."apklander/config.toml".source = (pkgs.formats.toml { }).generate "apklander.toml" (
+        removeUnset cfg.settings
+      );
+
+      # Changes to the files in Android restart Waydroid's service, and with it Android.
+      systemd.services.waydroid-container = {
+        path = [ waydroid ];
+        preStart = install;
+      };
+
+      systemd.services.apklander-download = mkIf cfg.downloadAndroid {
+        description = "Download Android for Waydroid";
+        wantedBy = [ "multi-user.target" ];
+        wants = [ "network-online.target" ];
+        after = [
+          "network-online.target"
+          "waydroid-container.service"
+        ];
+        unitConfig.ConditionPathExists = "!/var/lib/waydroid/waydroid_base.prop";
+        path = [ waydroid ];
+        script = ''
+          waydroid init
+          ${install}
+        '';
+        serviceConfig = {
+          Restart = "on-failure";
+          RestartSec = 60;
+        };
+      };
+
+      systemd.user.services.apklander = {
+        # Menu entries find the program through the PATH, so that they survive updates.
+        path = [
+          cfg.package
+          waydroid
+        ];
+        wantedBy = mkIf cfg.autoStart [ "graphical-session.target" ];
+      };
+    })
+
+    # Turning this off also removes the files from Android.
+    (mkIf (!cfg.enable && config.virtualisation.waydroid.enable) {
+      systemd.services.waydroid-container = {
+        path = [ waydroid ];
+        preStart = "${lib.getExe packages.${pkgs.stdenv.hostPlatform.system}.apklander.setup} remove";
+      };
+    })
+  ];
+}
