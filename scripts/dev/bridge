@@ -19,11 +19,14 @@ busctl --system call id.waydro.Container /ContainerManager id.waydro.ContainerMa
 address=$(waydroid status | sed -n 's/^IP address:[[:space:]]*//p')
 [ -n "$address" ] || { echo "Waydroid isn't running. Start it with: waydroid session start" >&2; exit 1; }
 export ANDROID_SERIAL=$address:5555
-if [ "$(timeout 3 adb get-state 2>/dev/null)" != device ]; then
+# Right after Android starts it doesn't accept connections yet, so keep trying for a minute.
+for ((tries = 0; tries < 30; tries++)); do
+  [ "$(timeout 3 adb get-state 2>/dev/null)" != device ] || break
   adb disconnect "$ANDROID_SERIAL" >/dev/null 2>&1 || true
-  timeout 10 adb connect "$ANDROID_SERIAL" >/dev/null
-  timeout 60 adb wait-for-device
-fi
+  timeout 5 adb connect "$ANDROID_SERIAL" >/dev/null 2>&1 || true
+  sleep 1
+done
+[ "$(timeout 3 adb get-state 2>/dev/null)" = device ] || { echo "Can't connect to Android at $ANDROID_SERIAL." >&2; exit 1; }
 
 adb shell "mkdir -p $remote && chmod 755 $remote"
 adb push "$dir/bridge.jar" "$dir/libbridge.so" "$remote/" >/dev/null

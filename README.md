@@ -8,8 +8,7 @@ What works, on Wayland desktops with Waydroid 1.6:
 
 - Several apps at once, each in its own resizable window, drawn by the GPU without copying frames
 - Mouse, touch, scrolling and keyboard. Escape and the mouse's side button go back
-- Apps made only for ARM, once a translator is installed. Video can show blocky errors in them, so install the x86_64
-  version of an app when there is one
+- Apps made only for ARM, once a translator is installed
 - Android wakes up when an app opens
 
 What doesn't yet: notifications, the clipboard, launcher icons, the settings panel, keyboard layouts other than US, and

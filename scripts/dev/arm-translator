@@ -2,6 +2,7 @@
 # Development helper: add Google's ARM translator (libndk) to the local Waydroid, or remove it.
 #
 #   scripts/dev/arm-translator install
+#   scripts/dev/arm-translator cpuinfo   only fix what ARM apps are told about the CPU
 #   scripts/dev/arm-translator remove
 #
 # Run it as your normal user in a terminal. It asks for your password for the steps that need root:
@@ -44,6 +45,30 @@ edit_config() { # $1: properties to add, may be empty
   sudo tee "$config" >/dev/null <<<"$new"
 }
 
+# ARM apps don't see the real /proc/cpuinfo. They get a file that comes with the translator, which describes a
+# very slow CPU with two cores. VLC then lowers its picture quality, for example. This prints a file with the
+# real number of cores and the real speed. The other details stay as the translator needs them.
+honest_cpuinfo() { # $1: the translator's file
+  awk -v RS= -v cores="$(nproc)" -v speed="$(awk -F': ' '/^bogomips/ { print $2; exit }' /proc/cpuinfo)" '
+    NR == 1 {
+      for (i = 0; i < cores; i++) {
+        core = $0
+        sub(/processor[ \t]*: *[0-9]+/, "processor\t: " i, core)
+        sub(/BogoMIPS[ \t]*: *[0-9.]+/, "BogoMIPS\t: " speed, core)
+        print core "\n"
+      }
+    }' "$1"
+}
+
+install_cpuinfo() {
+  local file text
+  for file in "$overlay"/etc/cpuinfo.arm.txt "$overlay"/etc/cpuinfo.arm64.txt; do
+    text=$(honest_cpuinfo "$file")
+    grep -q '^processor' <<<"$text" || { echo "Unexpected $file, not changing it." >&2; exit 1; }
+    sudo tee "$file" >/dev/null <<<"$text"
+  done
+}
+
 remove_files() {
   sudo rm -rf "$overlay"/{bin/arm,bin/arm64,lib/arm,lib64/arm64}
   sudo rm -f "$overlay"/lib/libndk_translation* "$overlay"/lib64/libndk_translation* \
@@ -70,7 +95,14 @@ install)
   sudo find "$overlay" -type d -exec chmod 755 {} +
   sudo find "$overlay" -type f -exec chmod 644 {} +
   sudo find "$overlay/bin" -type f -exec chmod 755 {} +
+  install_cpuinfo
   edit_config "$properties"
+  ;;
+cpuinfo)
+  waydroid session stop || true
+  install_cpuinfo
+  echo "Done. Start Android again with: waydroid session start"
+  exit
   ;;
 remove)
   waydroid session stop || true
@@ -78,7 +110,7 @@ remove)
   edit_config ""
   ;;
 *)
-  sed -n '2,15s/^# \{0,1\}//p' "$0"
+  sed -n '2,16s/^# \{0,1\}//p' "$0"
   exit 1
   ;;
 esac
