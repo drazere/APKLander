@@ -8,7 +8,7 @@ use crate::{
     window::{Buffer, BufferId, KeyAction, Plane, TouchPhase, WindowId},
 };
 
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// A generous limit for one message. File descriptors don't count.
 pub const MAX_MESSAGE: usize = 4096;
@@ -29,6 +29,36 @@ pub enum AppAction {
     Stop,
     ClearData,
     Uninstall,
+}
+
+/// Apps that the bridge can download by itself, because they open the way to others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Extra {
+    AuroraStore,
+    MicroG,
+}
+
+impl Extra {
+    pub const ALL: [Self; 2] = [Self::AuroraStore, Self::MicroG];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::AuroraStore => "aurora-store",
+            Self::MicroG => "microg",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|extra| extra.name() == name)
+    }
+}
+
+/// Which kind of Google's services Android has.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Google {
+    None,
+    MicroG,
+    Play,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,6 +126,12 @@ pub enum ToBridge<'a> {
         request: RequestId,
         install: bool,
     },
+    /// Download and install the newest version, or remove it.
+    Extra {
+        request: RequestId,
+        extra: Extra,
+        add: bool,
+    },
 }
 
 /// What an app file contains. All of it comes from the file, so none of it is trusted.
@@ -131,6 +167,7 @@ pub enum FromBridge {
     Done { request: RequestId, result: std::result::Result<(), String> },
     File { request: RequestId, file: AppFile, icon: OwnedFd },
     Progress { request: RequestId, percent: u32 },
+    Google(Google),
 }
 
 impl ToBridge<'_> {
@@ -178,6 +215,13 @@ impl ToBridge<'_> {
                 out.u32(12).u32(request).u32(action).text(package)
             }
             Self::File { request, install } => out.u32(13).u32(request).u32(install.into()),
+            Self::Extra { request, extra, add } => {
+                let extra = match extra {
+                    Extra::AuroraStore => 0,
+                    Extra::MicroG => 1,
+                };
+                out.u32(14).u32(request).u32(extra).u32(add.into())
+            }
         };
         out.0
     }
@@ -238,6 +282,11 @@ impl FromBridge {
                 }
             }
             11 => Self::Progress { request: data.u32()?, percent: data.u32()?.min(100) },
+            12 => Self::Google(match data.u32()? {
+                0 => Google::None,
+                1 => Google::MicroG,
+                _ => Google::Play,
+            }),
             other => return Err(format!("unknown message type {other} from the bridge").into()),
         })
     }

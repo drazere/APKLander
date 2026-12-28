@@ -26,8 +26,8 @@ internal class AppFile(
 /** Which version of an app is installed, compared to the one in a file. */
 internal enum class Installed { NO, OLDER, SAME, NEWER }
 
-/** Tells people what is wrong with a file. */
-private class BadFile(message: String) : Exception(message)
+/** Tells people what is wrong with a file, or with getting it. */
+internal class BadFile(message: String) : Exception(message)
 
 /**
  * Describes and installs app files: single APKs, and bundles of them. A bundle is a ZIP file with an app in several
@@ -40,18 +40,55 @@ internal class AppFiles(private val system: AndroidSystem) {
         install: Boolean,
         onDescribed: (AppFile) -> Unit,
         onProgress: (Int) -> Unit,
-    ): String? {
+    ): String? = withFolder { folder ->
+        val file = descriptor.readableFile(folder)
+        ZipFile(file).use { zip ->
+            val content = if (zip.getEntry(MANIFEST) != null) single(file, zip) else bundle(zip, folder)
+            val app = describe(content)
+            onDescribed(app)
+            if (install) install(content, app, onProgress) else null
+        }
+    }
+
+    /** Downloads and installs the newest version, if there is one. Returns what went wrong, or null. Can take minutes. */
+    fun add(extra: Extra, onProgress: (Int) -> Unit): String? = withFolder { folder ->
+        if (extra == Extra.MICROG && system.google() == Google.PLAY) throw BadFile(HAS_PLAY)
+        val files = download(extra.apps.toList(), folder, system::version, onProgress)
+        files.entries.firstNotNullOfOrNull { (app, file) ->
+            if (system.certificates(file) != setOf(app.certificate)) {
+                throw BadFile("The downloaded file isn't signed by the makers of the app, so it wasn't installed")
+            }
+            ZipFile(file).use { zip ->
+                val content = single(file, zip)
+                val described = describe(content)
+                val error = install(content, described) {}
+                // Later on, people may have changed these on purpose.
+                if (error == null && described.installed == Installed.NO) allow(app)
+                error
+            }
+        }
+    }
+
+    /** Gives an app what it needs, so that people don't have to. It works without, so problems are only logged. */
+    private fun allow(app: ExtraApp) {
+        val commands = app.permissions.map { listOf("pm", "grant", app.packageName, "android.permission.$it") } +
+            app.operations.map { listOf("cmd", "appops", "set", app.packageName, it, "allow") } +
+            // To download or receive messages while no window is open.
+            listOf(listOf("cmd", "deviceidle", "whitelist", "+${app.packageName}"))
+        for (command in commands) run(*command.toTypedArray())?.let { log("${command.joinToString(" ")}: $it") }
+    }
+
+    fun remove(extra: Extra): String? = extra.apps.reversed()
+        .filter { system.version(it.packageName) != null }
+        .firstNotNullOfOrNull { run("cmd", "package", "uninstall", it.packageName) }
+
+    /** Gives [action] an empty folder, and turns what goes wrong into something for people. */
+    private fun withFolder(action: (File) -> String?): String? {
         val folder = File(FOLDER)
         folder.deleteRecursively()
         folder.mkdirs()
         return try {
-            val file = descriptor.readableFile(folder)
-            ZipFile(file).use { zip ->
-                val content = if (zip.getEntry(MANIFEST) != null) single(file, zip) else bundle(zip, folder)
-                val app = describe(content)
-                onDescribed(app)
-                if (install) install(content, app, onProgress) else null
-            }
+            action(folder)
         } catch (e: BadFile) {
             e.message
         } catch (_: ZipException) {
@@ -216,21 +253,24 @@ internal class AppFiles(private val system: AndroidSystem) {
             }
         }
 
-        fun InputStream.copyTo(output: java.io.OutputStream, count: (Int) -> Unit) {
-            val buffer = ByteArray(1 shl 18)
-            while (true) {
-                val length = read(buffer)
-                if (length < 0) return
-                output.write(buffer, 0, length)
-                count(length)
-            }
-        }
+    }
+}
+
+/** Tells [count] how many bytes were copied since the last time. */
+internal fun InputStream.copyTo(output: java.io.OutputStream, count: (Int) -> Unit) {
+    val buffer = ByteArray(1 shl 18)
+    while (true) {
+        val length = read(buffer)
+        if (length < 0) return
+        output.write(buffer, 0, length)
+        count(length)
     }
 }
 
 private const val NOT_AN_APP = "This isn't an Android app, or the file is damaged"
 private const val ONLY_A_PART = "This is only one part of an app. Get the whole app, as an .xapk, .apks or .apkm file"
 private const val NO_SPACE = "There isn't enough space left on the disk"
+private const val HAS_PLAY = "This Android comes with Google Play, and microG only works without it"
 private const val NEEDS_TRANSLATOR = "This app is only made for ARM processors, and the ARM translator isn't installed"
 
 /** The names of a bundle's parts that are needed here. */

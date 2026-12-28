@@ -34,6 +34,8 @@ Daemon::Daemon(QObject *parent)
     bus.connect(NAME, PATH, NAME, u"SettingsChanged"_s, this, SLOT(loadSettings()));
     bus.connect(NAME, PATH, NAME, u"AppsChanged"_s, this, SLOT(loadApps()));
     bus.connect(NAME, PATH, NAME, u"StatusChanged"_s, this, SLOT(loadStatus()));
+    bus.connect(NAME, PATH, NAME, u"ExtrasChanged"_s, this, SLOT(loadExtras()));
+    bus.connect(NAME, PATH, NAME, u"InstallProgress"_s, this, SLOT(setProgress(QString, uint)));
 
     auto watcher = new QDBusServiceWatcher(NAME, bus, QDBusServiceWatcher::WatchForOwnerChange, this);
     connect(watcher, &QDBusServiceWatcher::serviceRegistered, this, &Daemon::load);
@@ -46,6 +48,7 @@ void Daemon::load()
     loadStatus();
     loadSettings();
     loadApps();
+    loadExtras();
 }
 
 void Daemon::setState(State state)
@@ -57,10 +60,12 @@ void Daemon::setState(State state)
             m_settings.clear();
             m_fixed.clear();
             m_apps.clear();
+            m_extras.clear();
             m_android.clear();
             m_problem.clear();
             Q_EMIT settingsChanged();
             Q_EMIT appsChanged();
+            Q_EMIT extrasChanged();
             Q_EMIT statusChanged();
         }
     }
@@ -164,6 +169,33 @@ void Daemon::loadApps()
         }
         Q_EMIT appsChanged();
     });
+}
+
+void Daemon::loadExtras()
+{
+    call(u"Extras"_s, {}, [this](const QDBusMessage &reply) {
+        m_extras = qdbus_cast<QVariantMap>(reply.arguments().value(0));
+        Q_EMIT extrasChanged();
+    });
+}
+
+void Daemon::setProgress(const QString &name, uint percent)
+{
+    if (m_extras.contains(name)) {
+        m_progress.insert(name, percent / 100.0);
+        Q_EMIT progressChanged();
+    }
+}
+
+void Daemon::add(const QString &extra)
+{
+    setProgress(extra, 0);
+    ask(u"Add"_s, {extra}, this, [this, extra](const QDBusMessage &) { Q_EMIT added(extra); }, [this](const QString &error) { Q_EMIT failed(error); });
+}
+
+void Daemon::remove(const QString &extra)
+{
+    ask(u"Remove"_s, {extra}, this, [](const QDBusMessage &) {}, [this](const QString &error) { Q_EMIT failed(error); });
 }
 
 void Daemon::startAndroid()

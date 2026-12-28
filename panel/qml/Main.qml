@@ -35,12 +35,19 @@ Kirigami.ApplicationWindow {
 
     globalDrawer: Kirigami.GlobalDrawer {
         modal: !window.wideScreen
+        // It closes when the window gets narrow, but doesn't open again by itself.
+        onModalChanged: drawerOpen = !modal
         width: Kirigami.Units.gridUnit * 11
         actions: [
             Section {
                 text: qsTr("Apps")
                 icon.name: "applications-all-symbolic"
                 page: "AppsPage"
+            },
+            Section {
+                text: qsTr("App stores")
+                icon.name: "get-hot-new-stuff-symbolic"
+                page: "StoresPage"
             },
             Section {
                 text: qsTr("Look")
@@ -70,6 +77,9 @@ Kirigami.ApplicationWindow {
         target: Daemon
         function onFailed(message: string): void {
             window.showPassiveNotification(message, "long");
+        }
+        function onAdded(): void {
+            window.showPassiveNotification(qsTr("The newest version is installed"));
         }
     }
 

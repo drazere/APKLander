@@ -34,6 +34,11 @@ class Daemon : public QObject
     /// What Android does with the CPU, as of the last measureCpu(): "allowed" and "busy" are numbers of cores, and
     /// "asleep" is true if it's frozen. Empty if it isn't running. "busy" is missing until the second measurement.
     Q_PROPERTY(QVariantMap cpu READ cpu NOTIFY cpuChanged)
+    /// What APKLander can download by itself, like "aurora-store", and whether it's "missing", "adding", "installed" or
+    /// "unknown".
+    Q_PROPERTY(QVariantMap extras READ extras NOTIFY extrasChanged)
+    /// How much of those that are being added has arrived, from 0 to 1.
+    Q_PROPERTY(QVariantMap progress READ progress NOTIFY progressChanged)
 
 public:
     static const QString NAME;
@@ -52,6 +57,8 @@ public:
     QString problem() const { return m_problem; }
     static int cores() { return QThread::idealThreadCount(); }
     QVariantMap cpu() const { return m_cpu; }
+    QVariantMap extras() const { return m_extras; }
+    QVariantMap progress() const { return m_progress; }
 
     using Handler = std::function<void(const QDBusMessage &)>;
     using ErrorHandler = std::function<void(const QString &)>;
@@ -71,6 +78,9 @@ public:
     Q_INVOKABLE void stop(const QString &package);
     Q_INVOKABLE void clearData(const QString &package);
     Q_INVOKABLE void uninstall(const QString &package);
+    /// Downloads and installs one of the extras, or its update.
+    Q_INVOKABLE void add(const QString &extra);
+    Q_INVOKABLE void remove(const QString &extra);
 
 Q_SIGNALS:
     void stateChanged();
@@ -78,12 +88,18 @@ Q_SIGNALS:
     void appsChanged();
     void statusChanged();
     void cpuChanged();
+    void extrasChanged();
+    void progressChanged();
+    /// The newest version of an extra is installed now.
+    void added(const QString &extra);
     void failed(const QString &message);
 
 private Q_SLOTS:
     void loadSettings();
     void loadApps();
     void loadStatus();
+    void loadExtras();
+    void setProgress(const QString &name, uint percent);
 
 private:
     void call(const QString &method, const QVariantList &arguments, const Handler &onReply = {});
@@ -95,6 +111,8 @@ private:
     QVariantMap m_apps;
     QString m_android;
     QString m_problem;
+    QVariantMap m_extras;
+    QVariantMap m_progress;
     QVariantMap m_cpu;
     /// Computing time that Android had used at the last measurement, in microseconds, and when that was.
     qulonglong m_cpuUsed = 0;

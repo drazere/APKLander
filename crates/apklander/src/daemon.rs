@@ -4,7 +4,6 @@
 use std::{
     collections::{BTreeSet, HashMap},
     error::Error,
-    fs::File,
     os::fd::{AsFd, OwnedFd},
     path::Path,
     sync::mpsc,
@@ -18,10 +17,10 @@ use crate::{
     android::{self, Found},
     bridge::Bridge,
     config::{self, CORES, Config, FIXED, SETTINGS, SYSTEM_APPS, Value},
-    dbus::{self, AppInfo, Command, Commands, DescribedFile, Reply},
+    dbus::{self, AppInfo, Command, Commands, DescribedFile, Reply, Work},
     desktop, keys,
     launcher::{self, Launcher},
-    protocol::{AppAction, AppFile, DisplaySize, FromBridge, RequestId, ToBridge, VERSION},
+    protocol::{AppAction, AppFile, DisplaySize, Extra, FromBridge, Google, RequestId, ToBridge, VERSION},
     waydroid,
     wayland::Wayland,
     window::{Backend, Event, KeyAction, TouchPhase, WindowId},
@@ -42,6 +41,8 @@ const UNFREEZE_INTERVAL: Duration = Duration::from_millis(250);
 
 /// How long to wait for more work before Android is frozen again, if it was only woken up to change something.
 const REFREEZE_DELAY: Duration = Duration::from_secs(2);
+
+const AURORA_STORE: &str = "com.aurora.store";
 
 /// Android's density at a scale of 1.
 const BASE_DPI: f64 = 160.0;
@@ -66,8 +67,10 @@ struct Daemon {
     /// What Android's settings were last set to.
     applied: HashMap<&'static str, String>,
     core_limiter: mpsc::Sender<(usize, Option<Reply<()>>)>,
-    /// App files that somebody wants described or installed as soon as Android runs.
-    waiting_files: Vec<(File, bool, Reply<DescribedFile>)>,
+    /// What to do as soon as Android runs.
+    waiting: Vec<Work>,
+    /// Unknown until Android has said it.
+    google: Option<Google>,
     requests: HashMap<RequestId, Request>,
     next_request: RequestId,
     /// Set while Android is only awake for us. The time of the last sign of work.
@@ -88,6 +91,20 @@ enum Request {
         described: Option<DescribedFile>,
         reply: Reply<DescribedFile>,
     },
+    Extra {
+        extra: Extra,
+        add: bool,
+        started: bool,
+        reply: Reply<()>,
+    },
+}
+
+/// Tells whoever asked for it that Android can't do it.
+fn give_up(work: Work, problem: &str) {
+    match work {
+        Work::File { reply, .. } => drop(reply.try_send(Err(problem.into()))),
+        Work::Extra { reply, .. } => drop(reply.try_send(Err(problem.into()))),
+    }
 }
 
 struct App {
@@ -131,7 +148,8 @@ pub fn run() -> Result<()> {
         desktop_is_dark: None,
         applied: HashMap::new(),
         core_limiter: waydroid::core_limiter(),
-        waiting_files: Vec::new(),
+        waiting: Vec::new(),
+        google: None,
         requests: HashMap::new(),
         next_request: 1,
         woken_for_work: None,
@@ -244,21 +262,21 @@ impl Daemon {
                 self.applied.clear();
                 self.apply_settings();
                 self.limit_cores(None);
-                for (file, install, reply) in std::mem::take(&mut self.waiting_files) {
-                    self.send_file(file, install, reply);
+                for work in std::mem::take(&mut self.waiting) {
+                    self.work(work);
                 }
             }
             // It was stopped on purpose, but someone has asked for something since.
-            Ok(None) if !self.apps.is_empty() || !self.waiting_files.is_empty() => {
+            Ok(None) if !self.apps.is_empty() || !self.waiting.is_empty() => {
                 self.set_android(Android::Stopped(None));
                 self.start_android();
             }
             Ok(None) => self.set_android(Android::Stopped(None)),
             Err(problem) => {
-                self.close_all(&problem);
-                for (.., reply) in self.waiting_files.drain(..) {
-                    let _ = reply.try_send(Err(problem.clone()));
+                for work in std::mem::take(&mut self.waiting) {
+                    give_up(work, &problem);
                 }
+                self.end_all(&problem);
                 self.set_android(Android::Stopped(Some(problem)));
             }
         }
@@ -267,25 +285,28 @@ impl Daemon {
     /// Android has stopped, or only the bridge has. Android starts that again by itself.
     fn android_lost(&mut self, error: &dyn Error) {
         eprintln!("apklander: {error}");
-        self.close_all("Android has stopped");
-        for (_, request) in self.requests.drain() {
-            let stopped = "Android has stopped".to_string();
-            match request {
-                Request::App(reply) => drop(reply.try_send(Err(stopped))),
-                Request::File { reply, .. } => drop(reply.try_send(Err(stopped))),
-                Request::Setting(_) => {}
-            }
-        }
-        self.woken_for_work = None;
+        self.end_all("Android has stopped");
         self.set_android(Android::Starting);
         android::find(false, self.commands.queue());
     }
 
-    fn close_all(&mut self, reason: &str) {
+    /// Ends everything that the bridge was needed for, and tells whoever is waiting for it.
+    fn end_all(&mut self, reason: &str) {
         for window in self.apps.keys().copied().collect::<Vec<_>>() {
             self.reply(window, Err(reason.into()));
             self.close(window);
         }
+        for (_, request) in self.requests.drain() {
+            match request {
+                Request::App(reply) => drop(reply.try_send(Err(reason.into()))),
+                Request::File { reply, .. } => drop(reply.try_send(Err(reason.into()))),
+                Request::Extra { reply, .. } => drop(reply.try_send(Err(reason.into()))),
+                Request::Setting(_) => {}
+            }
+        }
+        self.woken_for_work = None;
+        self.google = None;
+        self.commands.announce("ExtrasChanged");
     }
 
     fn receive(&mut self) {
@@ -313,12 +334,14 @@ impl Daemon {
                 // The time zone may have changed since the last time.
                 self.apply_settings();
             }
-            Command::File { file, install, reply } if self.is_running() => {
-                self.send_file(file, install, reply)
-            }
-            Command::File { file, install, reply } => {
-                self.waiting_files.push((file, install, reply));
+            Command::Work(work) if self.is_running() => self.work(work),
+            Command::Work(work) => {
+                self.waiting.push(work);
                 self.start_android();
+                self.commands.announce("ExtrasChanged");
+            }
+            Command::Extras { reply } => {
+                let _ = reply.try_send(Ok(Extra::ALL.map(|extra| (extra, self.extra_state(extra))).into()));
             }
             Command::StartAndroid => self.start_android(),
             Command::Status { reply } => {
@@ -476,12 +499,47 @@ impl Daemon {
         self.send(&ToBridge::App { request, action, package });
     }
 
-    fn send_file(&mut self, file: File, install: bool, reply: Reply<DescribedFile>) {
-        let request = self.request(Request::File { described: None, reply });
-        if let Android::Running(bridge) = &self.android
-            && let Err(error) = bridge.send_with_file(&ToBridge::File { request, install }, file.as_fd())
-        {
-            eprintln!("apklander: {error}");
+    fn work(&mut self, work: Work) {
+        match work {
+            Work::File { file, install, reply } => {
+                let request = self.request(Request::File { described: None, reply });
+                if let Android::Running(bridge) = &self.android
+                    && let Err(error) =
+                        bridge.send_with_file(&ToBridge::File { request, install }, file.as_fd())
+                {
+                    eprintln!("apklander: {error}");
+                }
+            }
+            Work::Extra { extra, reply, .. } if self.is_changing(extra) => {
+                let _ = reply.try_send(Err("This is being done already".into()));
+            }
+            Work::Extra { extra, add, reply } => {
+                let request = self.request(Request::Extra { extra, add, started: false, reply });
+                self.send(&ToBridge::Extra { request, extra, add });
+                self.commands.announce("ExtrasChanged");
+            }
+        }
+    }
+
+    fn is_changing(&self, extra: Extra) -> bool {
+        self.requests
+            .values()
+            .any(|request| matches!(request, Request::Extra { extra: e, .. } if *e == extra))
+    }
+
+    fn extra_state(&self, extra: Extra) -> &'static str {
+        let is_adding =
+            |request: &Request| matches!(request, Request::Extra { extra: e, add: true, .. } if *e == extra);
+        let is_waiting = |work: &Work| matches!(work, Work::Extra { extra: e, add: true, .. } if *e == extra);
+        let installed = match extra {
+            Extra::AuroraStore => Some(self.launcher.has(AURORA_STORE)),
+            Extra::MicroG => self.google.map(|google| google == Google::MicroG),
+        };
+        match installed {
+            _ if self.requests.values().any(is_adding) || self.waiting.iter().any(is_waiting) => "adding",
+            _ if self.google.is_none() => "unknown",
+            Some(true) => "installed",
+            _ => "missing",
         }
     }
 
@@ -561,7 +619,9 @@ impl Daemon {
     /// it could turn off just before the bridge hears about the first one. So this checks until the app is
     /// visible. The same goes for app files until Android has read them. Returns when to call this again.
     fn keep_unfrozen(&mut self) -> Option<Duration> {
-        let is_reading = |request: &Request| matches!(request, Request::File { described: None, .. });
+        let is_reading = |request: &Request| {
+            matches!(request, Request::File { described: None, .. } | Request::Extra { started: false, .. })
+        };
         let is_waiting = self.apps.values().any(|app| !app.shown) || self.requests.values().any(is_reading);
         if !self.is_running() || !is_waiting {
             return None;
@@ -608,7 +668,7 @@ impl Daemon {
                 eprintln!("apklander: the bridge uses protocol version {version}, but this is {VERSION}");
                 let problem = "APKLander was updated, but part of it is still running in the old version. \
                                Restart the computer to finish the update";
-                self.close_all(problem);
+                self.end_all(problem);
                 self.set_android(Android::Stopped(Some(problem.into())));
             }
             FromBridge::Hello { .. } => {}
@@ -650,9 +710,15 @@ impl Daemon {
                     eprintln!("apklander: can't clean up the app menu: {error}");
                 }
                 self.commands.announce("AppsChanged");
+                self.commands.announce("ExtrasChanged");
             }
+            FromBridge::Google(google) => self.google = Some(google),
             FromBridge::Done { request, result } => match self.requests.remove(&request) {
                 Some(Request::App(reply)) => drop(reply.try_send(result)),
+                Some(Request::Extra { reply, .. }) => {
+                    let _ = reply.try_send(result);
+                    self.commands.announce("ExtrasChanged");
+                }
                 Some(Request::File { described, reply }) => {
                     let result =
                         result.and_then(|()| described.ok_or_else(|| "Android didn't describe it".into()));
@@ -672,11 +738,16 @@ impl Daemon {
                     *described = Some((AppFile { name, ..file }, icon));
                 }
             }
-            FromBridge::Progress { request, percent } => {
-                if let Some(Request::File { described: Some((file, _)), .. }) = self.requests.get(&request) {
-                    self.commands.install_progress(&file.package, percent);
+            FromBridge::Progress { request, percent } => match self.requests.get_mut(&request) {
+                Some(Request::File { described: Some((file, _)), .. }) => {
+                    self.commands.install_progress(&file.package, percent)
                 }
-            }
+                Some(Request::Extra { extra, started, .. }) => {
+                    *started = true;
+                    self.commands.install_progress(extra.name(), percent);
+                }
+                _ => {}
+            },
         }
     }
 

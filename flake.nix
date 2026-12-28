@@ -57,6 +57,12 @@
       checks.${system}.nixos = pkgs.callPackage ./nix/test.nix {
         module = self.nixosModules.default;
         testApps = androidPkgs.callPackage ./nix/test-apps.nix { };
+        oldBridge = self.packages.${system}.bridge.overrideAttrs {
+          postPatch = ''
+            sed -i 's/PROTOCOL_VERSION = [0-9]*/PROTOCOL_VERSION = 1/' \
+              bridge/src/io/github/drazere/apklander/bridge/Connection.kt
+          '';
+        };
       };
 
       devShells.${system} = {

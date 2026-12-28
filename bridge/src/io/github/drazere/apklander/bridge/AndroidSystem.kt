@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherApps
+import android.content.pm.PackageManager
 import android.content.pm.PackageManager.ApplicationInfoFlags
 import android.content.pm.PackageManager.NameNotFoundException
 import android.content.pm.PackageManager.PackageInfoFlags
@@ -35,6 +36,7 @@ import android.view.KeyEvent
 import android.view.Surface
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.MessageDigest
 import org.xmlpull.v1.XmlPullParser
 
 /** [icon] is a PNG image. */
@@ -169,11 +171,7 @@ internal class AndroidSystem {
         val label = app.nonLocalizedLabel ?: runCatching { texts!!.getText(app.labelRes) }.getOrNull()
         val icon = runCatching { draw(texts!!.getDrawableForDensity(app.icon, DisplayMetrics.DENSITY_XXXHIGH, null)!!) }
             .getOrElse { draw(packages.defaultActivityIcon) }
-        val installed = try {
-            packages.getPackageInfo(info.packageName, PackageInfoFlags.of(0)).longVersionCode
-        } catch (_: NameNotFoundException) {
-            null
-        }
+        val installed = version(info.packageName)
         val comparison = when {
             installed == null -> Installed.NO
             installed < info.longVersionCode -> Installed.OLDER
@@ -182,6 +180,32 @@ internal class AndroidSystem {
         }
         val version = info.versionName ?: "${info.longVersionCode}"
         return AppFile(info.packageName, "${label ?: info.packageName}", version, isArm, comparison, icon)
+    }
+
+    /** The SHA-256 hashes of the certificates that an APK is signed with. Empty if it isn't, or if it was changed. */
+    fun certificates(apk: File): Set<String> {
+        val flags = PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+        val signing = context.packageManager.getPackageArchiveInfo(apk.path, flags)?.signingInfo ?: return emptySet()
+        val sha256 = MessageDigest.getInstance("SHA-256")
+        return signing.apkContentsSigners.map { signer ->
+            sha256.digest(signer.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }
+
+    /** Null if it isn't installed. */
+    fun version(packageName: String): Long? = try {
+        context.packageManager.getPackageInfo(packageName, PackageInfoFlags.of(0)).longVersionCode
+    } catch (_: NameNotFoundException) {
+        null
+    }
+
+    fun google(): Google = try {
+        val flags = ApplicationInfoFlags.of(PackageManager.GET_META_DATA.toLong())
+        val details = context.packageManager.getApplicationInfo(GOOGLE_SERVICES, flags).metaData
+        // This is how microG tells Android whose signature to show to apps.
+        if (details?.containsKey("fake-signature") == true) Google.MICROG else Google.PLAY
+    } catch (_: NameNotFoundException) {
+        Google.NONE
     }
 
     /** What an APK says about itself, for when Android can't read it. Null if this can't either. */

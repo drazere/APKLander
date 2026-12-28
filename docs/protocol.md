@@ -1,4 +1,4 @@
-# Bridge protocol, version 4
+# Bridge protocol, version 5
 
 How the daemon (Linux) and the bridge (Android) talk to each other.
 
@@ -27,6 +27,7 @@ How the daemon (Linux) and the bridge (Android) talk to each other.
 | 11 | Change a setting | `request: u32, length: u32, name: str of that length, value: str` |
 | 12 | Do something with an app | `request: u32, action: u32 (0 stop, 1 clear data, 2 uninstall), package: str` |
 | 13 | Read an app file | `request: u32, install: u32 (1 to install it as well)`. The open file is attached as a file descriptor |
+| 14 | Add or remove an extra | `request: u32, extra: u32 (0 Aurora Store, 1 microG), add: u32 (0 to uninstall it)` |
 
 ## Bridge to daemon
 
@@ -42,12 +43,17 @@ How the daemon (Linux) and the bridge (Android) talk to each other.
 | 8 | All installed apps were sent | |
 | 9 | Finished a request | `request: u32, ok: u32, message: str`. The message says what went wrong |
 | 10 | What is in an app file | `request: u32, arm: u32 (1 if it needs the ARM translator), installed: u32 (0 no, 1 an older version, 2 this version, 3 a newer one)`, then package and version, each as `length: u32, str of that length`, then `label: str`. The icon is attached as in 7 |
-| 11 | Progress of an installation | `request: u32, percent: u32`, of copying the app to Android |
+| 11 | Progress of an installation | `request: u32, percent: u32`, of copying the app to Android, or of downloading an extra |
+| 12 | Google's services | `kind: u32 (0 none, 1 microG, 2 Google's own)`. Sent before 8 |
 
 The bridge sends the list of apps with a launcher icon after connecting, and again in full whenever it changes.
 
 An app file is an `.apk`, or a ZIP file with the parts of one app: `.xapk`, `.apks` or `.apkm`. The bridge answers with
 message 10, then 11 while it installs the app, and always ends with 9. It reads one file at a time.
+
+Extras are apps that the bridge downloads by itself from their makers. It only accepts files that are signed with the
+certificate it knows, does nothing if the newest version is installed already, and gives new apps the permissions they
+need. It answers with 11 and ends with 9, after it has sent the changed list of apps.
 
 | Setting | Values |
 |---|---|

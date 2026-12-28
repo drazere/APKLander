@@ -21,7 +21,7 @@ use crate::{
     Result, android,
     config::Value,
     launcher::App,
-    protocol::{AppAction, AppFile, Installed},
+    protocol::{AppAction, AppFile, Extra, Installed},
     waydroid,
 };
 
@@ -59,11 +59,10 @@ pub enum Command {
         action: AppAction,
         reply: Reply<()>,
     },
-    /// Describe an app file, and maybe install it.
-    File {
-        file: File,
-        install: bool,
-        reply: Reply<DescribedFile>,
+    /// Android is started for this if it isn't running.
+    Work(Work),
+    Extras {
+        reply: Reply<Vec<(Extra, &'static str)>>,
     },
     StartAndroid,
     Status {
@@ -75,6 +74,14 @@ pub enum Command {
     },
     DesktopIsDark(bool),
     Android(android::Outcome),
+}
+
+/// What needs Android, and can take minutes.
+pub enum Work {
+    /// Describe an app file, and maybe install it.
+    File { file: File, install: bool, reply: Reply<DescribedFile> },
+    /// Download and install the newest version, or remove it.
+    Extra { extra: Extra, add: bool, reply: Reply<()> },
 }
 
 /// Whether Android is "stopped", "starting" or "running", and what went wrong if it should be running.
@@ -122,13 +129,13 @@ impl Commands {
         self.queue.clone()
     }
 
-    /// Tells the panel that `Status`, `Settings` or `Apps` would now give another answer.
+    /// Tells the panel that `Status`, `Settings`, `Apps` or `Extras` would now give another answer.
     pub fn announce(&self, signal: &str) {
         self.signal(signal, &());
     }
 
-    pub fn install_progress(&self, package: &str, percent: u32) {
-        self.signal("InstallProgress", &(package, percent));
+    pub fn install_progress(&self, name: &str, percent: u32) {
+        self.signal("InstallProgress", &(name, percent));
     }
 
     fn signal(&self, name: &str, body: &(impl serde::Serialize + zvariant::DynamicType)) {
@@ -164,6 +171,10 @@ fn open_file(path: &str) -> fdo::Result<File> {
         return Err(failed("it isn't a file".into()));
     }
     File::open(path).map_err(|error| failed(error.to_string()))
+}
+
+fn extra(name: &str) -> fdo::Result<Extra> {
+    Extra::from_name(name).ok_or_else(|| fdo::Error::InvalidArgs(format!("there is no {name:?}")))
 }
 
 fn describe((file, icon): DescribedFile) -> Dictionary {
@@ -242,13 +253,33 @@ impl Service {
     /// (only made for ARM) and "installed" ("no", or an "older", the "same" or a "newer" version).
     async fn describe_file(&self, path: String) -> fdo::Result<Dictionary> {
         let file = open_file(&path)?;
-        self.ask(|reply| Command::File { file, install: false, reply }).await.map(describe)
+        self.ask(|reply| Command::Work(Work::File { file, install: false, reply })).await.map(describe)
     }
 
     /// Installs an app file, or updates the app. Answers like `DescribeFile` once that is done.
     async fn install(&self, path: String) -> fdo::Result<Dictionary> {
         let file = open_file(&path)?;
-        self.ask(|reply| Command::File { file, install: true, reply }).await.map(describe)
+        self.ask(|reply| Command::Work(Work::File { file, install: true, reply })).await.map(describe)
+    }
+
+    /// Apps that APKLander can download by itself, and whether each is "missing", "adding" or "installed". Without
+    /// Android running, it can be "unknown" as well. "aurora-store" is an app store with the apps from Google Play,
+    /// and "microg" a free replacement for Google's services.
+    async fn extras(&self) -> fdo::Result<Dictionary> {
+        let extras = self.ask(|reply| Command::Extras { reply }).await?;
+        Ok(extras.into_iter().map(|(extra, state)| (extra.name(), state.into())).collect())
+    }
+
+    /// Downloads one of the `Extras` and installs it, or updates it.
+    async fn add(&self, name: String) -> fdo::Result<()> {
+        let extra = extra(&name)?;
+        self.ask(|reply| Command::Work(Work::Extra { extra, add: true, reply })).await
+    }
+
+    /// Uninstalls one of the `Extras`, with everything it has saved.
+    async fn remove(&self, name: String) -> fdo::Result<()> {
+        let extra = extra(&name)?;
+        self.ask(|reply| Command::Work(Work::Extra { extra, add: false, reply })).await
     }
 
     /// What Android does with the CPU: "allowed" is the number of cores it may use, "used" the computing time in
@@ -291,9 +322,12 @@ impl Service {
     #[zbus(signal)]
     async fn apps_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 
-    /// How much of an app's files Android has received.
     #[zbus(signal)]
-    async fn install_progress(emitter: &SignalEmitter<'_>, package: &str, percent: u32) -> zbus::Result<()>;
+    async fn extras_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+    /// How much of an app's files Android has received. The name is the package, or that of one of the `Extras`.
+    #[zbus(signal)]
+    async fn install_progress(emitter: &SignalEmitter<'_>, name: &str, percent: u32) -> zbus::Result<()>;
 }
 
 fn to_dbus(value: Value) -> zvariant::Value<'static> {
@@ -344,6 +378,11 @@ pub fn install(path: &str) -> Result<(String, String)> {
     let app: HashMap<String, OwnedValue> = answer.body().deserialize()?;
     let text = |key| app.get(key).and_then(|value| value.downcast_ref::<String>().ok()).unwrap_or_default();
     Ok((text("name"), text("version")))
+}
+
+/// Asks the daemon to download and install one of the extras, or to remove it.
+pub fn change_extra(name: &str, add: bool) -> Result<()> {
+    ask(if add { "Add" } else { "Remove" }, &name).map(drop)
 }
 
 /// Calls a method of the daemon. The desktop starts the daemon for this if it's installed.

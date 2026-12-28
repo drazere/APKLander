@@ -30,6 +30,10 @@ Usage:
                           --notify shows errors as a desktop notification
   apklander install FILE...
                           Install or update apps from .apk, .xapk, .apks or .apkm files
+  apklander add NAME      Download and install one of these, or update it:
+                          aurora-store  App store with the apps from Google Play
+                          microg        Free replacement for Google's services
+  apklander remove NAME   Remove it again, with everything it has saved
   apklander config        List all settings
   apklander config KEY [VALUE]
                           Show or change a setting, for example:
@@ -48,6 +52,8 @@ fn main() -> ExitCode {
         }
         ["run", package] => dbus::open(package),
         ["install", files @ ..] if !files.is_empty() => files.iter().try_for_each(|file| install(file)),
+        ["add", name] => dbus::change_extra(name, true),
+        ["remove", name] => dbus::change_extra(name, false),
         ["config"] => list_settings(),
         ["config", key] => Config::load().and_then(|config| {
             println!("{}", config.get(key)?);

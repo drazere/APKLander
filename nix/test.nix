@@ -8,6 +8,7 @@
   unzip,
   module,
   testApps,
+  oldBridge,
 }:
 let
   # The images "waydroid init" would download.
@@ -195,6 +196,14 @@ testers.runNixOSTest {
         files = machine.succeed(f"{ANDROID} ls /data/local/tmp").split()
         assert "apklander" in files and "apklander-install" not in files, files
 
+    with subtest("App stores say why they can't be downloaded"):
+        # This virtual machine has no internet.
+        for name, host in [("aurora-store", "f-droid.org"), ("microg", "microg.org")]:
+            output = machine.fail(alice(f"apklander add {name}") + " 2>&1")
+            assert f"Can't reach {host}. Check the internet connection" in output, output
+            machine.succeed(alice(f"apklander remove {name}"))
+        assert "there is no" in machine.fail(alice("apklander add something") + " 2>&1")
+
     with subtest("The apps that came with Android can be in the menu"):
         calculator = f"{entries}.com.android.calculator2.desktop"
         machine.succeed(f"grep NoDisplay=true {calculator}")
@@ -212,6 +221,21 @@ testers.runNixOSTest {
         machine.wait_until_succeeds("journalctl _UID=$(id -u alice) | grep \"Android can't use this computer's GPU\"", timeout=60)
         machine.succeed(f"test $(cat {CORES}) = 0-2")
         machine.succeed(alice("apklander config performance.cores all"))
+
+    with subtest("After an update, an old bridge is explained"):
+        # This is what an update looks like to the daemon until Android restarts.
+        bridge = f"{OVERLAY}/framework/apklander-bridge.jar"
+        # The daemon must not bring Waydroid's service back while that is being replaced.
+        machine.succeed("systemctl stop waydroid-container", "sleep 3")
+        machine.fail("systemctl is-active waydroid-container")
+        machine.succeed("systemctl start waydroid-container", "cp ${oldBridge}/bridge.jar " + bridge)
+        machine.wait_until_succeeds(alice("apklander status") + " | grep -x 'Android is stopped'", timeout=60)
+        # Whoever is waiting for something has to hear about it.
+        output = machine.fail(alice("timeout 100 apklander add microg") + " 2>&1")
+        assert "Restart the computer to finish the update" in output, output
+        machine.succeed("systemctl restart waydroid-container")
+        output = machine.fail(alice("timeout 100 apklander add microg") + " 2>&1")
+        assert "Can't reach microg.org" in output, output
 
     with subtest("Without autostart, Android starts when it's needed, and without a translator"):
         machine.succeed("/run/booted-system/specialisation/manual/bin/switch-to-configuration test >&2")

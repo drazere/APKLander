@@ -99,17 +99,21 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
     /** Sends the whole list each time. The daemon works out what changed. */
     private val listApps = Runnable {
         val connection = connection ?: return@Runnable
-        worker.execute {
-            val apps = try {
-                system.installedApps()
-            } catch (e: Exception) {
-                return@execute log("can't list the apps: ${e.stackTraceToString()}")
-            }
-            handler.post {
-                if (this.connection !== connection) return@post
-                apps.forEach(connection::app)
-                connection.appsListed()
-            }
+        worker.execute { sendApps(connection) }
+    }
+
+    /** Slow, so not for the main thread. */
+    private fun sendApps(connection: Connection) {
+        val (apps, google) = try {
+            system.installedApps() to system.google()
+        } catch (e: Exception) {
+            return log("can't list the apps: ${e.stackTraceToString()}")
+        }
+        handler.post {
+            if (this.connection !== connection) return@post
+            apps.forEach(connection::app)
+            connection.google(google)
+            connection.appsListed()
         }
     }
 
@@ -136,7 +140,25 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
                 val packageName = message.text()
                 return work(connection, id) { settings.act(action, packageName) }
             }
-            13 -> return readFile(connection, id, message.int != 0, file ?: return)
+            13 -> {
+                val install = message.int != 0
+                file ?: return
+                return install(connection, id) { tell ->
+                    file.use {
+                        appFiles.read(it, install, { app -> tell { described(id, app) } }) { tell { progress(id, it) } }
+                    }
+                }
+            }
+            14 -> {
+                val extra = Extra.entries[message.int]
+                val add = message.int != 0
+                return install(connection, id) { tell ->
+                    val error = if (add) appFiles.add(extra) { tell { progress(id, it) } } else appFiles.remove(extra)
+                    // Otherwise the daemon would hear that it's done before it knows about the change.
+                    if (error == null) sendApps(connection)
+                    error
+                }
+            }
         }
         val window = windows[id] ?: return // Closed while the message was on its way.
         with(message) {
@@ -167,21 +189,16 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
         "$e"
     }
 
-    /** Describes an app file, and installs it if [install] is set. */
-    private fun readFile(connection: Connection, request: Int, install: Boolean, file: ParcelFileDescriptor) {
+    /** Like [work], for what can take minutes. The action gets a way to tell the daemon how it's going. */
+    private fun install(connection: Connection, request: Int, action: (tell: (Connection.() -> Unit) -> Unit) -> String?) {
         filesInWork++
         system.keepScreenOn(true)
-        val tell = { action: Connection.() -> Unit ->
-            handler.post { if (this.connection === connection) connection.action() }
+        val tell = { message: Connection.() -> Unit ->
+            handler.post { if (this.connection === connection) connection.message() }
+            Unit
         }
         installer.execute {
-            val error = attempt {
-                file.use {
-                    appFiles.read(it, install, { app -> tell { described(request, app) } }) { percent ->
-                        tell { progress(request, percent) }
-                    }
-                }
-            }
+            val error = attempt { action(tell) }
             tell { done(request, error) }
             handler.post {
                 filesInWork--
