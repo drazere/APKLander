@@ -118,6 +118,10 @@ pub trait Backend {
 
     fn set_title(&mut self, window: WindowId, title: &str);
 
+    /// Brings a visible window to the front. The desktop only allows it with a token it gave out for a click
+    /// or key press. Without one it may just highlight the window.
+    fn activate(&mut self, window: WindowId, token: Option<&str>);
+
     fn close(&mut self, window: WindowId);
 
     /// Makes a buffer known. The backend can forget buffers whose size differs from the newest one.

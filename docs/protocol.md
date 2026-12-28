@@ -1,4 +1,4 @@
-# Bridge protocol, version 1
+# Bridge protocol, version 2
 
 How the daemon (Linux) and the bridge (Android) talk to each other.
 
@@ -6,7 +6,7 @@ How the daemon (Linux) and the bridge (Android) talk to each other.
   connects. The bridge only accepts the user who started the Waydroid session, because Android apps could otherwise reach
   the socket and control other apps.
 - **Encoding:** little-endian. Each message starts with its type as `u32`, followed by the fields below without padding.
-  `str` is UTF-8 and always the last field, filling the rest of the packet.
+  `str` is UTF-8. Unless a length is given, it's the last field and fills the rest of the packet.
 - **Version:** both sides send `Hello` first and disconnect if the versions differ.
 - **Windows:** the daemon chooses the `window` number. Positions are in pixels of the app's display.
 
@@ -35,6 +35,10 @@ How the daemon (Linux) and the bridge (Android) talk to each other.
 | 4 | Show buffer | `window: u32, buffer: u64` |
 | 5 | App closed | `window: u32` |
 | 6 | App failed to open | `window: u32, message: str` |
+| 7 | Installed app | `system: u32 (1 if it came with Android), length: u32, package: str of that length, label: str`. The icon is attached as a file descriptor of a PNG file |
+| 8 | All installed apps were sent | |
+
+The bridge sends the list of apps with a launcher icon after connecting, and again in full whenever it changes.
 
 A buffer is announced once and then shown many times. After a resize, the bridge announces new buffers and never shows the
 old ones again.

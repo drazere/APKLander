@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <jni.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -74,6 +75,22 @@ bool ReadLayout(const AHardwareBuffer* buffer, Layout* layout) {
 }
 
 int Result(ssize_t result) { return result < 0 ? -errno : static_cast<int>(result); }
+
+int SendWithFds(int socket, const void* message, size_t length, const int* fds, int count) {
+    iovec data = {const_cast<void*>(message), length};
+    alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int) * kMaxPlanes)] = {};
+    msghdr header = {};
+    header.msg_iov = &data;
+    header.msg_iovlen = 1;
+    header.msg_control = control;
+    header.msg_controllen = CMSG_SPACE(sizeof(int) * count);
+    cmsghdr* attached = CMSG_FIRSTHDR(&header);
+    attached->cmsg_level = SOL_SOCKET;
+    attached->cmsg_type = SCM_RIGHTS;
+    attached->cmsg_len = CMSG_LEN(sizeof(int) * count);
+    memcpy(CMSG_DATA(attached), fds, sizeof(int) * count);
+    return Result(sendmsg(socket, &header, MSG_NOSIGNAL));
+}
 
 }  // namespace
 
@@ -146,19 +163,21 @@ EXPORT(jint, announceBuffer)(JNIEnv* env, jclass, jint fd, jint window, jobject 
         message.push_back(layout.strides[p]);
     }
 
-    iovec data = {message.data(), message.size() * sizeof(uint32_t)};
-    alignas(cmsghdr) char control[CMSG_SPACE(sizeof(layout.fds))] = {};
-    msghdr header = {};
-    header.msg_iov = &data;
-    header.msg_iovlen = 1;
-    header.msg_control = control;
-    header.msg_controllen = CMSG_SPACE(sizeof(int) * layout.planes);
-    cmsghdr* fds = CMSG_FIRSTHDR(&header);
-    fds->cmsg_level = SOL_SOCKET;
-    fds->cmsg_type = SCM_RIGHTS;
-    fds->cmsg_len = CMSG_LEN(sizeof(int) * layout.planes);
-    memcpy(CMSG_DATA(fds), layout.fds, sizeof(int) * layout.planes);
-    return Result(sendmsg(fd, &header, MSG_NOSIGNAL));
+    return SendWithFds(fd, message.data(), message.size() * sizeof(uint32_t), layout.fds, layout.planes);
+}
+
+EXPORT(jint, sendWithFile)(JNIEnv* env, jclass, jint fd, jobject buffer, jint length, jbyteArray contents) {
+    int file = memfd_create("apklander", MFD_CLOEXEC);
+    if (file < 0) return -errno;
+    jbyte* bytes = env->GetByteArrayElements(contents, nullptr);
+    jsize size = env->GetArrayLength(contents);
+    ssize_t written = write(file, bytes, size);
+    int result = written < 0 ? -errno
+        : written < size     ? -ENOSPC
+                             : SendWithFds(fd, env->GetDirectBufferAddress(buffer), length, &file, 1);
+    env->ReleaseByteArrayElements(contents, bytes, JNI_ABORT);
+    close(file);
+    return result;
 }
 
 EXPORT(void, close)(JNIEnv*, jclass, jint fd) { close(fd); }

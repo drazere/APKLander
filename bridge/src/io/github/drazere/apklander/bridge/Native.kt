@@ -16,6 +16,9 @@ internal object Native {
 
     @JvmStatic external fun send(fd: Int, buffer: ByteBuffer, length: Int): Int
 
+    /** Like [send], with a file attached that holds [contents]. */
+    @JvmStatic external fun sendWithFile(fd: Int, buffer: ByteBuffer, length: Int, contents: ByteArray): Int
+
     /** Stays the same for as long as the buffer exists. */
     @JvmStatic external fun bufferId(buffer: HardwareBuffer): Long
 

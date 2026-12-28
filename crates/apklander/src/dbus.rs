@@ -2,6 +2,7 @@
 //! The daemon's D-Bus interface, and the client side that the CLI uses.
 
 use std::{
+    collections::HashMap,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
     sync::{Arc, mpsc},
 };
@@ -16,8 +17,9 @@ pub const NAME: &str = "io.github.drazere.APKLander";
 const PATH: &str = "/io/github/drazere/APKLander";
 
 pub enum Command {
-    /// Open an app, then report whether that worked.
-    Open { package: String, reply: Sender<std::result::Result<(), String>> },
+    /// Open an app or bring it to the front, then report whether that worked. The token comes from the
+    /// desktop and allows the window to take the focus.
+    Open { package: String, token: Option<String>, reply: Sender<std::result::Result<(), String>> },
 }
 
 /// Commands from D-Bus, for the daemon's main loop.
@@ -48,11 +50,12 @@ struct Service {
 
 #[interface(name = "io.github.drazere.APKLander")]
 impl Service {
-    /// Opens an app, given its package name.
-    async fn open(&self, package: String) -> fdo::Result<()> {
+    /// Opens an app, given its package name. The token is an XDG activation token, or empty.
+    async fn open(&self, package: String, token: String) -> fdo::Result<()> {
         let (reply, result) = async_channel::bounded(1);
         let stopping = || fdo::Error::Failed("the daemon is stopping".into());
-        self.sender.send(Command::Open { package, reply }).map_err(|_| stopping())?;
+        let token = Some(token).filter(|token| !token.is_empty());
+        self.sender.send(Command::Open { package, token, reply }).map_err(|_| stopping())?;
         rustix::io::write(&self.wake, &1u64.to_ne_bytes()).map_err(|_| stopping())?;
         result.recv().await.map_err(|_| stopping())?.map_err(fdo::Error::Failed)
     }
@@ -73,8 +76,9 @@ pub fn serve() -> Result<Commands> {
 
 /// Asks the running daemon to open an app.
 pub fn open(package: &str) -> Result<()> {
+    let token = std::env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default();
     let result =
-        blocking::Connection::session()?.call_method(Some(NAME), PATH, Some(NAME), "Open", &(package,));
+        blocking::Connection::session()?.call_method(Some(NAME), PATH, Some(NAME), "Open", &(package, token));
     match result {
         Ok(_) => Ok(()),
         Err(zbus::Error::MethodError(name, message, _)) => Err(match name.as_str() {
@@ -86,4 +90,18 @@ pub fn open(package: &str) -> Result<()> {
         .into()),
         Err(error) => Err(error.into()),
     }
+}
+
+/// Shows an error on the desktop, for apps started from a menu.
+pub fn notify(package: &str, error: &dyn std::fmt::Display) {
+    let name = "org.freedesktop.Notifications";
+    // Some desktops show the text as HTML.
+    let text = error.to_string().replace('&', "&amp;").replace('<', "&lt;");
+    let title = format!("Can't open {package}");
+    let (actions, hints) = ([""; 0], HashMap::<&str, zbus::zvariant::Value>::new());
+    let message = ("APKLander", 0u32, "dialog-error", title, text, actions.as_slice(), hints, -1i32);
+    // The error is printed as well, so nothing is lost without a notification service.
+    let _ = blocking::Connection::session().and_then(|session| {
+        session.call_method(Some(name), "/org/freedesktop/Notifications", Some(name), "Notify", &message)
+    });
 }

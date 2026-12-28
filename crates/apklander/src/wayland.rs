@@ -42,6 +42,10 @@ use wayland_protocols::{
         viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
     },
     xdg::{
+        activation::v1::client::{
+            xdg_activation_token_v1::{self, XdgActivationTokenV1},
+            xdg_activation_v1::XdgActivationV1,
+        },
         decoration::zv1::client::{
             zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
             zxdg_toplevel_decoration_v1::{Mode, ZxdgToplevelDecorationV1},
@@ -84,6 +88,7 @@ struct Globals {
     fractional_scale: Option<WpFractionalScaleManagerV1>,
     decorations: Option<ZxdgDecorationManagerV1>,
     cursor_shape: Option<WpCursorShapeManagerV1>,
+    activation: Option<XdgActivationV1>,
 }
 
 struct Window {
@@ -202,6 +207,7 @@ impl Globals {
             fractional_scale: globals.bind(qh, 1..=1, ()).ok(),
             decorations: globals.bind(qh, 1..=1, ()).ok(),
             cursor_shape: globals.bind(qh, 1..=1, ()).ok(),
+            activation: globals.bind(qh, 1..=1, ()).ok(),
         })
     }
 }
@@ -283,6 +289,17 @@ impl Backend for Wayland {
     fn set_title(&mut self, id: WindowId, title: &str) {
         if let Some(window) = self.state.windows.get(&id) {
             window.toplevel.set_title(title.into());
+        }
+    }
+
+    fn activate(&mut self, id: WindowId, token: Option<&str>) {
+        let (Some(activation), Some(window)) = (&self.state.globals.activation, self.state.windows.get(&id))
+        else {
+            return;
+        };
+        match token {
+            Some(token) => activation.activate(token.into(), &window.surface),
+            None => activation.get_activation_token(&self.queue.handle(), id).commit(),
         }
     }
 
@@ -459,6 +476,24 @@ impl State {
 /// The window a surface belongs to.
 fn window_of(surface: &WlSurface) -> Option<WindowId> {
     surface.data::<WindowId>().copied()
+}
+
+impl Dispatch<XdgActivationTokenV1, WindowId> for State {
+    fn event(
+        state: &mut Self,
+        request: &XdgActivationTokenV1,
+        event: xdg_activation_token_v1::Event,
+        id: &WindowId,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_activation_token_v1::Event::Done { token } = event {
+            request.destroy();
+            if let (Some(activation), Some(window)) = (&state.globals.activation, state.windows.get(id)) {
+                activation.activate(token, &window.surface);
+            }
+        }
+    }
 }
 
 impl Dispatch<XdgWmBase, ()> for State {
@@ -795,6 +830,7 @@ delegate_noop!(State: WpViewport);
 delegate_noop!(State: WpFractionalScaleManagerV1);
 delegate_noop!(State: WpCursorShapeManagerV1);
 delegate_noop!(State: WpCursorShapeDeviceV1);
+delegate_noop!(State: XdgActivationV1);
 delegate_noop!(State: ZxdgDecorationManagerV1);
 delegate_noop!(State: ignore ZxdgToplevelDecorationV1);
 delegate_noop!(State: ignore ZwpLinuxDmabufV1);

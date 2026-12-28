@@ -2,20 +2,35 @@
 package io.github.drazere.apklander.bridge
 
 import android.annotation.SuppressLint
+import android.app.Application
 import android.app.ITaskStackListener
+import android.app.Instrumentation
 import android.app.TaskStackListener
 import android.content.AttributionSource
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.ApplicationInfo
+import android.content.pm.LauncherApps
 import android.content.pm.PackageManager.ApplicationInfoFlags
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.os.Handler
 import android.os.PowerManager
+import android.os.Process
 import android.os.SystemClock
+import android.os.UserHandle
+import android.util.DisplayMetrics
 import android.view.Display
 import android.view.InputEvent
 import android.view.KeyEvent
 import android.view.Surface
+import java.io.ByteArrayOutputStream
+
+/** [icon] is a PNG image. */
+internal class InstalledApp(val packageName: String, val label: String, val isSystem: Boolean, val icon: ByteArray)
 
 /**
  * Everything that needs Android's hidden interfaces, in one place. Written for Android 13, the version
@@ -26,9 +41,9 @@ internal class AndroidSystem {
     private val int = Int::class.javaPrimitiveType!!
     private val context: Context = ShellContext(systemContext())
 
-    private val displays = DisplayManager::class.java.getDeclaredConstructor(Context::class.java)
-        .apply { isAccessible = true }
-        .newInstance(context)
+    private val displays = create(DisplayManager::class.java)
+
+    private val launcherApps = create(LauncherApps::class.java)
 
     private val inputManagerClass = Class.forName("android.hardware.input.InputManager")
     private val inputManager = inputManagerClass.getMethod("getInstance").invoke(null)
@@ -47,11 +62,48 @@ internal class AndroidSystem {
         .newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "apklander:window")
         .apply { setReferenceCounted(false) }
 
+    /** Unlike getSystemService(), which would claim that we are the package "android". */
+    private fun <T> create(manager: Class<T>): T =
+        manager.getDeclaredConstructor(Context::class.java).apply { isAccessible = true }.newInstance(context)
+
     fun createDisplay(name: String, width: Int, height: Int, dpi: Int, surface: Surface): VirtualDisplay =
         displays.createVirtualDisplay(name, width, height, dpi, surface, DISPLAY_FLAGS)
 
     fun label(packageName: String): String = with(context.packageManager) {
         getApplicationInfo(packageName, ApplicationInfoFlags.of(0)).loadLabel(this).toString()
+    }
+
+    /** Calls back on the handler's thread. */
+    fun onAppsChanged(handler: Handler, callback: () -> Unit) = launcherApps.registerCallback(
+        object : LauncherApps.Callback() {
+            override fun onPackageAdded(packageName: String, user: UserHandle) = callback()
+            override fun onPackageRemoved(packageName: String, user: UserHandle) = callback()
+            override fun onPackageChanged(packageName: String, user: UserHandle) = callback()
+            override fun onPackagesAvailable(names: Array<String>, user: UserHandle, replacing: Boolean) = callback()
+            override fun onPackagesUnavailable(names: Array<String>, user: UserHandle, replacing: Boolean) = callback()
+        },
+        handler,
+    )
+
+    /** The apps that have a launcher icon. Slow, because it draws them all. */
+    fun installedApps(): List<InstalledApp> = launcherApps.getActivityList(null, Process.myUserHandle())
+        // Android makes up an entry for apps that have no screen of their own.
+        .filter { it.componentName.className != "android.app.AppDetailsActivity" }
+        .distinctBy { it.applicationInfo.packageName }
+        .map {
+            val isSystem = it.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM != 0
+            // Drawing runs on whatever an app calls an icon, so anything can go wrong.
+            val icon = runCatching { draw(it.getIcon(DisplayMetrics.DENSITY_XXXHIGH)) }
+                .onFailure { error -> log("can't draw the icon of ${it.applicationInfo.packageName}: $error") }
+                .getOrElse { draw(context.packageManager.defaultActivityIcon) }
+            InstalledApp(it.applicationInfo.packageName, it.label.toString(), isSystem, icon)
+        }
+
+    private fun draw(icon: Drawable): ByteArray {
+        val bitmap = Bitmap.createBitmap(ICON_SIZE, ICON_SIZE, Bitmap.Config.ARGB_8888)
+        icon.setBounds(0, 0, ICON_SIZE, ICON_SIZE)
+        icon.draw(Canvas(bitmap))
+        return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
     }
 
     /** Starts the app's launcher screen on a display. Returns what went wrong, or null. */
@@ -115,13 +167,18 @@ internal class AndroidSystem {
         val thread = activityThread.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
         activityThread.getDeclaredField("sCurrentActivityThread").apply { isAccessible = true }.set(null, thread)
         activityThread.getDeclaredField("mSystemThread").apply { isAccessible = true }.setBoolean(thread, true)
-        return activityThread.getDeclaredMethod("getSystemContext").invoke(thread) as Context
+        val base = activityThread.getDeclaredMethod("getSystemContext").invoke(thread) as Context
+        // Android looks up the shape of app icons through the application, which we otherwise don't have.
+        val application = Instrumentation.newApplication(Application::class.java, base)
+        activityThread.getDeclaredField("mInitialApplication").apply { isAccessible = true }.set(thread, application)
+        return base
     }
 
     private companion object {
         const val SHELL_PACKAGE = "com.android.shell"
         const val SHELL_UID = 2000
         const val INJECT_ASYNC = 0
+        const val ICON_SIZE = 192 // What apps draw their icons for on the sharpest screens.
         const val NEW_TASK_FLAGS = "0x18000000" // NEW_TASK | MULTIPLE_TASK
 
         // The last five are hidden constants of DisplayManager.

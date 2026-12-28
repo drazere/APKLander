@@ -10,8 +10,9 @@ What works, on Wayland desktops with Waydroid 1.6:
 - Mouse, touch, scrolling and keyboard. Escape and the mouse's side button go back
 - Apps made only for ARM, once a translator is installed
 - Android wakes up when an app opens
+- Installed apps are in the desktop's app menu, with their own icons
 
-What doesn't yet: notifications, the clipboard, launcher icons, the settings panel, keyboard layouts other than US, and
+What doesn't yet: notifications, the clipboard, the settings panel, keyboard layouts other than US, and
 title bars on GNOME.
 
 ## Trying it from source

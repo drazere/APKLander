@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 import kotlin.system.exitProcess
 
@@ -37,14 +38,25 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
     private val windows = HashMap<Int, AppWindow>()
     private var connection: Connection? = null
 
+    /** One thread, so that lists are sent in the order they were made. */
+    private val appLister = Executors.newSingleThreadExecutor()
+
     init {
         system.onTaskRemoved { closeEndedWindowsSoon() }
+        system.onAppsChanged(handler) {
+            handler.removeCallbacks(listApps)
+            // Installing an app reports several changes in a row.
+            handler.postDelayed(listApps, APPS_DELAY_MS)
+        }
     }
 
     /** Runs on the connection's own thread until the daemon disconnects. */
     fun serve(fd: Int) {
         log("daemon connected")
-        handler.post { connection = Connection(fd).also { it.hello() } }
+        handler.post {
+            connection = Connection(fd).also { it.hello() }
+            listApps.run()
+        }
         val packet = ByteBuffer.allocateDirect(4096)
         while (true) {
             packet.clear()
@@ -66,6 +78,23 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
             windows.keys.toList().forEach(::close)
             connection = null
             Native.close(fd)
+        }
+    }
+
+    /** Sends the whole list each time. The daemon works out what changed. */
+    private val listApps = Runnable {
+        val connection = connection ?: return@Runnable
+        appLister.execute {
+            val apps = try {
+                system.installedApps()
+            } catch (e: Exception) {
+                return@execute log("can't list the apps: ${e.stackTraceToString()}")
+            }
+            handler.post {
+                if (this.connection !== connection) return@post
+                apps.forEach(connection::app)
+                connection.appsListed()
+            }
         }
     }
 
@@ -143,5 +172,6 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
 
     private companion object {
         const val ENDED_DELAY_MS = 300L
+        const val APPS_DELAY_MS = 500L
     }
 }

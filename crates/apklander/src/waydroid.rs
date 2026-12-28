@@ -10,12 +10,16 @@ pub fn bridge_socket() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("APKLANDER_BRIDGE") {
         return Ok(path.into());
     }
-    let data = std::env::var_os("XDG_DATA_HOME")
+    Ok(data_home()?.join("waydroid/data/local/tmp/apklander/bridge.sock"))
+}
+
+/// The folder for the user's application data.
+pub fn data_home() -> Result<PathBuf> {
+    Ok(std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| std::env::home_dir().map(|home| home.join(".local/share")))
-        .ok_or("can't find the home folder")?;
-    Ok(data.join("waydroid/data/local/tmp/apklander/bridge.sock"))
+        .ok_or("can't find the home folder")?)
 }
 
 /// Waydroid freezes Android while none of its own windows are open. Does nothing if Android is running.

@@ -14,6 +14,7 @@ use crate::{
     bridge::Bridge,
     dbus::{self, Command, Commands},
     keys,
+    launcher::{self, Launcher},
     protocol::{DisplaySize, FromBridge, ToBridge, VERSION},
     waydroid,
     wayland::Wayland,
@@ -40,6 +41,7 @@ struct Daemon {
     backend: Box<dyn Backend>,
     bridge: Bridge,
     commands: Commands,
+    launcher: Launcher,
     apps: HashMap<WindowId, App>,
     next_window: WindowId,
     unfrozen_at: Instant,
@@ -51,6 +53,8 @@ struct App {
     package: String,
     /// Answers the `Open` command. Used once.
     reply: Option<Sender<std::result::Result<(), String>>>,
+    /// From the desktop, to give the window the focus once it's visible.
+    token: Option<String>,
     /// The app has drawn something, so the window is visible.
     shown: bool,
     /// What the window needs, and what Android was last told.
@@ -68,11 +72,13 @@ pub fn run() -> Result<()> {
     let backend = Box::new(Wayland::connect()?);
     waydroid::unfreeze()?;
     let bridge = Bridge::connect(&waydroid::bridge_socket()?)?;
+    let launcher = Launcher::new()?;
     println!("apklander: ready");
     Daemon {
         backend,
         bridge,
         commands,
+        launcher,
         apps: HashMap::new(),
         next_window: 1,
         unfrozen_at: Instant::now(),
@@ -104,9 +110,14 @@ impl Daemon {
     }
 
     fn command(&mut self, command: Command) {
-        let Command::Open { package, reply } = command;
-        if self.apps.values().any(|app| app.package == package) {
-            let _ = reply.try_send(Err(format!("{package} is already open")));
+        let Command::Open { package, token, reply } = command;
+        if let Some((&window, app)) = self.apps.iter_mut().find(|(_, app)| app.package == package) {
+            if app.shown {
+                self.backend.activate(window, token.as_deref());
+            } else {
+                app.token = token;
+            }
+            let _ = reply.try_send(Ok(()));
             return;
         }
         if let Err(error) = waydroid::unfreeze() {
@@ -117,10 +128,11 @@ impl Daemon {
         let window = self.next_window;
         self.next_window += 1;
         // The bridge hears about it once the desktop has decided on a size.
-        self.backend.open(window, &package, &format!("{}.app.{package}", dbus::NAME));
+        self.backend.open(window, &package, &launcher::app_id(&package));
         let app = App {
             package,
             reply: Some(reply),
+            token,
             shown: false,
             size: None,
             sent_size: None,
@@ -185,16 +197,30 @@ impl Daemon {
             }
             FromBridge::NewBuffer { window, id, buffer } => self.backend.add_buffer(window, id, buffer),
             FromBridge::Show { window, buffer } => {
+                self.backend.show(window, buffer);
                 if let Some(app) = self.apps.get_mut(&window) {
                     app.shown = true;
+                    if let Some(token) = app.token.take() {
+                        self.backend.activate(window, Some(&token));
+                    }
                 }
-                self.backend.show(window, buffer);
             }
             FromBridge::Closed { window } => self.close(window),
             FromBridge::Failed { window, message } => {
                 eprintln!("apklander: {message}");
                 self.reply(window, Err(message));
                 self.close(window);
+            }
+            // Windows work without menu entries, so failing here isn't fatal.
+            FromBridge::App { system, package, label, icon } => {
+                if let Err(error) = self.launcher.add(&package, &label, system, icon) {
+                    eprintln!("apklander: can't add {package:?} to the app menu: {error}");
+                }
+            }
+            FromBridge::AppsListed => {
+                if let Err(error) = self.launcher.finish() {
+                    eprintln!("apklander: can't clean up the app menu: {error}");
+                }
             }
         }
         Ok(())

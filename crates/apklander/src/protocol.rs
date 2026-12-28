@@ -8,7 +8,7 @@ use crate::{
     window::{Buffer, BufferId, KeyAction, Plane, TouchPhase, WindowId},
 };
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// A generous limit for one message. File descriptors don't count.
 pub const MAX_MESSAGE: usize = 4096;
@@ -43,6 +43,8 @@ pub enum FromBridge {
     Show { window: WindowId, buffer: BufferId },
     Closed { window: WindowId },
     Failed { window: WindowId, message: String },
+    App { system: bool, package: String, label: String, icon: OwnedFd },
+    AppsListed,
 }
 
 impl ToBridge<'_> {
@@ -110,6 +112,14 @@ impl FromBridge {
             4 => Self::Show { window: data.u32()?, buffer: data.u64()? },
             5 => Self::Closed { window: data.u32()? },
             6 => Self::Failed { window: data.u32()?, message: data.text() },
+            7 => {
+                let (system, length) = (data.u32()? != 0, data.u32()? as usize);
+                let (package, label) = data.0.split_at_checked(length).ok_or("app name is too short")?;
+                let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
+                let icon = fds.into_iter().next().ok_or("app without an icon")?;
+                Self::App { system, package: text(package), label: text(label), icon }
+            }
+            8 => Self::AppsListed,
             other => return Err(format!("unknown message type {other} from the bridge").into()),
         })
     }
@@ -203,6 +213,19 @@ mod tests {
         assert_eq!((buffer.width, buffer.height, buffer.modifier), (640, 480, 0x0100_0000_0000_0002));
         let planes: Vec<_> = buffer.planes.iter().map(|p| (p.offset, p.stride)).collect();
         assert_eq!(planes, [(0, 2560), (4096, 64)]);
+    }
+
+    #[test]
+    fn decodes_an_app() {
+        let mut data = words(&[7, 1, 5]);
+        data.extend("a.b.cCafé".as_bytes());
+        let FromBridge::App { system, package, label, .. } = FromBridge::decode(&data, vec![fd()]).unwrap()
+        else {
+            panic!("wrong message");
+        };
+        assert_eq!((system, package.as_str(), label.as_str()), (true, "a.b.c", "Café"));
+        assert!(FromBridge::decode(&data, vec![]).is_err());
+        assert!(FromBridge::decode(&words(&[7, 0, 5]), vec![fd()]).is_err());
     }
 
     #[test]
