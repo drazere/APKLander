@@ -12,10 +12,11 @@ use rustix::event::{EventfdFlags, eventfd};
 use zbus::{
     blocking, fdo, interface,
     object_server::SignalEmitter,
+    proxy::MethodFlags,
     zvariant::{self, OwnedValue},
 };
 
-use crate::{Result, config::Value, launcher::App, protocol::AppAction};
+use crate::{Result, android, config::Value, launcher::App, protocol::AppAction};
 
 pub const NAME: &str = "io.github.drazere.APKLander";
 const PATH: &str = "/io/github/drazere/APKLander";
@@ -51,8 +52,20 @@ pub enum Command {
         action: AppAction,
         reply: Reply<()>,
     },
+    StartAndroid,
+    Status {
+        reply: Reply<Status>,
+    },
+    /// The settings that only this computer's administrator can change.
+    Fixed {
+        reply: Reply<Vec<String>>,
+    },
     DesktopIsDark(bool),
+    Android(android::Outcome),
 }
+
+/// Whether Android is "stopped", "starting" or "running", and what went wrong if it should be running.
+pub type Status = (&'static str, String);
 
 pub struct AppInfo {
     pub app: App,
@@ -93,7 +106,7 @@ impl Commands {
         self.queue.clone()
     }
 
-    /// Tells the panel that `Settings` or `Apps` would now give another answer.
+    /// Tells the panel that `Status`, `Settings` or `Apps` would now give another answer.
     pub fn announce(&self, signal: &str) {
         if let Err(error) = self.connection.emit_signal(None::<&str>, PATH, NAME, signal, &()) {
             eprintln!("apklander: can't send {signal}: {error}");
@@ -140,6 +153,22 @@ impl Service {
         self.ask(|reply| Command::Set { key, value, reply }).await
     }
 
+    /// The names of settings that are fixed for everyone on this computer.
+    async fn fixed(&self) -> fdo::Result<Vec<String>> {
+        self.ask(|reply| Command::Fixed { reply }).await
+    }
+
+    /// "android" is "stopped", "starting" or "running". "problem" is a text for people, or empty.
+    async fn status(&self) -> fdo::Result<Dictionary> {
+        let (android, problem) = self.ask(|reply| Command::Status { reply }).await?;
+        Ok(HashMap::from([("android", android.into()), ("problem", problem.into())]))
+    }
+
+    /// Starts Android if it isn't running, without opening an app. `StatusChanged` tells how that goes.
+    async fn start_android(&self) {
+        self.0.push(Command::StartAndroid);
+    }
+
     /// The installed apps that have an icon.
     async fn apps(&self) -> fdo::Result<Vec<Dictionary>> {
         let apps = self.ask(|reply| Command::Apps { reply }).await?;
@@ -179,6 +208,9 @@ impl Service {
     }
 
     #[zbus(signal)]
+    async fn status_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+    #[zbus(signal)]
     async fn settings_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 
     #[zbus(signal)]
@@ -209,14 +241,19 @@ pub fn serve() -> Result<Commands> {
     let (sender, receiver) = mpsc::channel();
     let wake = Arc::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?);
     let queue = Queue { sender, wake };
-    let connection = blocking::connection::Builder::session()?.serve_at(PATH, Service(queue.clone()))?.build()?;
+    let connection =
+        blocking::connection::Builder::session()?.serve_at(PATH, Service(queue.clone()))?.build()?;
     connection
         .request_name_with_flags(NAME, fdo::RequestNameFlags::DoNotQueue.into())
         .map_err(|_| "the daemon is already running")?;
     Ok(Commands { receiver, queue, connection })
 }
 
-/// Asks the running daemon to open an app.
+const NOT_RUNNING: &str = "org.freedesktop.DBus.Error.ServiceUnknown";
+/// Instead of that, if the desktop could start the daemon but wasn't to do so.
+const NOT_STARTED: &str = "org.freedesktop.DBus.Error.NameHasNoOwner";
+
+/// Asks the daemon to open an app. The desktop starts the daemon for this if it's installed.
 pub fn open(package: &str) -> Result<()> {
     let token = std::env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default();
     let result =
@@ -224,9 +261,7 @@ pub fn open(package: &str) -> Result<()> {
     match result {
         Ok(_) => Ok(()),
         Err(zbus::Error::MethodError(name, message, _)) => Err(match name.as_str() {
-            "org.freedesktop.DBus.Error.ServiceUnknown" => {
-                "the daemon isn't running. Start it with: apklander daemon".into()
-            }
+            NOT_RUNNING => "the daemon isn't running. Start it with: apklander daemon".into(),
             _ => message.unwrap_or_else(|| name.to_string()),
         }
         .into()),
@@ -234,14 +269,32 @@ pub fn open(package: &str) -> Result<()> {
     }
 }
 
+/// What the daemon says about Android, and about a problem with it. Doesn't start the daemon.
+pub fn status() -> Result<(String, String)> {
+    let daemon = blocking::Proxy::new(&blocking::Connection::session()?, NAME, PATH, NAME)?;
+    let only_ask = MethodFlags::NoAutoStart.into();
+    let status = match daemon.call_with_flags::<_, _, HashMap<String, OwnedValue>>("Status", only_ask, &()) {
+        Err(zbus::Error::MethodError(name, ..)) if [NOT_RUNNING, NOT_STARTED].contains(&name.as_str()) => {
+            return Ok(("stopped".into(), "the daemon isn't running".into()));
+        }
+        status => status?.ok_or("the daemon didn't answer")?,
+    };
+    let text =
+        |key| status.get(key).and_then(|value| value.downcast_ref::<String>().ok()).unwrap_or_default();
+    Ok((text("android"), text("problem")))
+}
+
 /// Shows an error on the desktop, for apps started from a menu.
-pub fn notify(package: &str, error: &dyn std::fmt::Display) {
+pub fn notify_error(package: &str, error: &dyn std::fmt::Display) {
+    notify("dialog-error", &format!("Can't open {package}"), &error.to_string());
+}
+
+pub fn notify(icon: &str, title: &str, text: &str) {
     let name = "org.freedesktop.Notifications";
     // Some desktops show the text as HTML.
-    let text = error.to_string().replace('&', "&amp;").replace('<', "&lt;");
-    let title = format!("Can't open {package}");
+    let text = text.replace('&', "&amp;").replace('<', "&lt;");
     let (actions, hints) = ([""; 0], HashMap::<&str, zvariant::Value>::new());
-    let message = ("APKLander", 0u32, "dialog-error", title, text, actions.as_slice(), hints, -1i32);
+    let message = ("APKLander", 0u32, icon, title, text, actions.as_slice(), hints, -1i32);
     // The error is printed as well, so nothing is lost without a notification service.
     let _ = blocking::Connection::session().and_then(|session| {
         session.call_method(Some(name), "/org/freedesktop/Notifications", Some(name), "Notify", &message)

@@ -8,7 +8,7 @@ repository.workspace = true
 
 [dependencies]
 async-channel = "2"
-rustix = { version = "1", features = ["event", "fs", "net"] }
+rustix = { version = "1", features = ["event", "fs", "net", "process"] }
 toml_edit = "0.23"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }

@@ -1,0 +1,17 @@
+# For systemd's user services. Desktops start it at login if it's enabled, and otherwise when it's first needed.
+[Unit]
+Description=Android apps as normal windows
+PartOf=graphical-session.target
+After=graphical-session.target
+StartLimitIntervalSec=60
+
+[Service]
+Type=dbus
+BusName=io.github.drazere.APKLander
+ExecStart=@bindir@/apklander daemon
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=30
+
+[Install]
+WantedBy=graphical-session.target

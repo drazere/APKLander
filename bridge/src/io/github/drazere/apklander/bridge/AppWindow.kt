@@ -25,6 +25,9 @@ internal class AppWindow(
     /** Set once Android has started the app. Until then, having no screens is normal. */
     var started = false
 
+    /** Its pictures can't be sent, so it only waits to be closed. */
+    private var hasFailed = false
+
     val displayId: Int = display.display.displayId
     val input = Input(system, displayId)
 
@@ -63,13 +66,16 @@ internal class AppWindow(
 
     private fun showLatest() {
         // acquireLatestImage needs one buffer to spare. Newer frames wait until the daemon returns one.
-        if (onHost.size > BUFFERS - 2) return
+        if (onHost.size > BUFFERS - 2 || hasFailed) return
         val image = reader.acquireLatestImage() ?: return
         image.fence.awaitForever()
         image.hardwareBuffer!!.use { buffer ->
             val bufferId = Native.bufferId(buffer)
             if (bufferId !in announced) {
-                if (!connection.announce(id, buffer)) return image.close()
+                if (!connection.announce(id, buffer)) {
+                    hasFailed = true
+                    return image.close()
+                }
                 announced += bufferId
             }
             onHost[bufferId] = image

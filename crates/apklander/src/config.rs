@@ -3,6 +3,7 @@
 
 use std::{
     borrow::Cow,
+    collections::BTreeSet,
     fmt, fs, io,
     path::{Path, PathBuf},
 };
@@ -20,10 +21,15 @@ pub enum Value {
 
 pub enum Kind {
     Switch,
-    Number { min: f64, max: f64 },
+    Number {
+        min: f64,
+        max: f64,
+    },
     Choice(&'static [&'static str]),
     /// "host", or a name like "Europe/Berlin".
     TimeZone,
+    /// "all", or how many.
+    Cores,
 }
 
 pub struct Setting {
@@ -61,24 +67,47 @@ pub const SETTINGS: &[Setting] = &[
         default: ON,
         help: "Mark the icons of Android apps",
     },
-    Setting { key: "devices.microphone", kind: Kind::Switch, default: ON, help: "Let apps use the microphone" },
+    Setting {
+        key: "devices.microphone",
+        kind: Kind::Switch,
+        default: ON,
+        help: "Let apps use the microphone",
+    },
     Setting { key: "devices.camera", kind: Kind::Switch, default: ON, help: "Let apps use the camera" },
-    Setting { key: "devices.location", kind: Kind::Switch, default: ON, help: "Let apps ask for the location" },
+    Setting {
+        key: "devices.location",
+        kind: Kind::Switch,
+        default: ON,
+        help: "Let apps ask for the location",
+    },
     Setting { key: "network.internet", kind: Kind::Switch, default: ON, help: "Let apps use the network" },
+    Setting {
+        key: CORES,
+        kind: Kind::Cores,
+        default: Value::Text(Cow::Borrowed("all")),
+        help: "How many CPU cores Android may use",
+    },
 ];
+
+pub const CORES: &str = "performance.cores";
 
 /// Settings of a single app, in `[apps."package.name"]`.
 pub const APP_SETTINGS: &[Setting] =
     &[Setting { key: "internet", kind: Kind::Switch, default: ON, help: "Let this app use the network" }];
 
+/// Settings in this file apply to everyone on this computer and can't be changed by them. Same format.
+pub const FIXED: &str = "/etc/apklander/config.toml";
+
 pub struct Config {
     path: PathBuf,
     document: DocumentMut,
+    fixed: DocumentMut,
 }
 
 impl PartialEq for Config {
     fn eq(&self, other: &Self) -> bool {
-        self.document.to_string() == other.document.to_string()
+        let text = |config: &Self| (config.document.to_string(), config.fixed.to_string());
+        text(self) == text(other)
     }
 }
 
@@ -90,19 +119,25 @@ struct Place<'a> {
 }
 
 impl Config {
-    pub fn load(path: PathBuf) -> Result<Self> {
-        let text = match fs::read_to_string(&path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-            result => result.map_err(|e| format!("can't read {}: {e}", path.display()))?,
-        };
-        let document = text.parse().map_err(|e| format!("{} has a mistake:\n{e}", path.display()))?;
-        Ok(Self { path, document })
+    pub fn load() -> Result<Self> {
+        let path = path()?;
+        Ok(Self { document: read(&path)?, fixed: read(Path::new(FIXED))?, path })
     }
 
-    /// The setting's value, or its default if the file doesn't have a usable one.
+    /// The setting's value, or its default if the files don't have a usable one.
     pub fn get(&self, key: &str) -> Result<Value> {
         let place = find(key)?;
-        Ok(self.item(&place).and_then(|item| place.setting.read(item)).unwrap_or(place.setting.default.clone()))
+        let value = place.value(&self.fixed).or_else(|| place.value(&self.document));
+        Ok(value.unwrap_or(place.setting.default.clone()))
+    }
+
+    pub fn is_fixed(&self, key: &str) -> bool {
+        find(key).is_ok_and(|place| place.value(&self.fixed).is_some())
+    }
+
+    /// The names of all fixed settings.
+    pub fn fixed(&self) -> Vec<String> {
+        entries(&self.fixed).into_iter().map(|(key, _)| key).filter(|key| self.is_fixed(key)).collect()
     }
 
     pub fn is_on(&self, key: &str) -> bool {
@@ -111,13 +146,18 @@ impl Config {
 
     /// The apps that have settings of their own.
     pub fn apps(&self) -> impl Iterator<Item = &str> {
-        self.document.get("apps").and_then(Item::as_table_like).into_iter().flat_map(|apps| apps.iter()).map(|a| a.0)
+        let tables =
+            [&self.document, &self.fixed].into_iter().filter_map(|file| file.get("apps")?.as_table_like());
+        tables.flat_map(|apps| apps.iter()).map(|(name, _)| name).collect::<BTreeSet<_>>().into_iter()
     }
 
     /// Changes a setting and saves the file. Comments and everything else in it stay.
     pub fn set(&mut self, key: &str, new: &Value) -> Result<()> {
         let place = find(key)?;
         place.setting.check(new)?;
+        if self.is_fixed(key) {
+            return Err(format!("{key} is part of this computer's configuration, in {FIXED}").into());
+        }
         let old = self.document.clone();
         let mut table = self.document.as_table_mut();
         for (depth, name) in place.tables.iter().enumerate() {
@@ -135,6 +175,7 @@ impl Config {
         }
         let item = match new {
             Value::Switch(on) => value(*on),
+            Value::Number(number) if matches!(place.setting.kind, Kind::Cores) => value(*number as i64),
             Value::Number(number) => value(*number),
             Value::Text(text) => value(text.as_ref()),
         };
@@ -160,39 +201,59 @@ impl Config {
             .map_err(|e| format!("can't change {}: {e}", path.display()).into())
     }
 
-    /// What is wrong with the file, for the user.
+    /// What is wrong with the files, for the user.
     pub fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
-        for (table, items) in self.document.iter() {
-            let Some(items) = items.as_table_like() else {
-                problems.push(format!("{table} should be a table"));
-                continue;
-            };
-            for (name, item) in items.iter() {
-                let nested = (table == "apps").then(|| item.as_table_like()).flatten();
-                let settings: Vec<_> = match nested {
-                    Some(app) => app.iter().map(|(key, item)| (format!("apps.{name}.{key}"), item)).collect(),
-                    None => vec![(format!("{table}.{name}"), item)],
+        for (path, document) in [(Path::new(FIXED), &self.fixed), (&self.path, &self.document)] {
+            for (key, item) in entries(document) {
+                let problem = match find(&key) {
+                    Ok(place) if place.setting.read(item).is_some() => continue,
+                    Ok(place) => format!("{key} should be {}", place.setting.kind),
+                    Err(error) => error.to_string(),
                 };
-                for (key, item) in settings {
-                    match find(&key) {
-                        Ok(place) if place.setting.read(item).is_some() => {}
-                        Ok(place) => problems.push(format!("{key} should be {}", place.setting.kind)),
-                        Err(error) => problems.push(error.to_string()),
-                    }
-                }
+                problems.push(format!("{}: {problem}", path.display()));
             }
         }
         problems
     }
+}
 
-    fn item(&self, place: &Place) -> Option<&Item> {
-        let mut table = self.document.as_item();
-        for name in &place.tables {
+impl Place<'_> {
+    fn value(&self, document: &DocumentMut) -> Option<Value> {
+        let mut table = document.as_item();
+        for name in &self.tables {
             table = table.get(name)?;
         }
-        table.get(place.name)
+        self.setting.read(table.get(self.name)?)
     }
+}
+
+fn read(path: &Path) -> Result<DocumentMut> {
+    let text = match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        result => result.map_err(|e| format!("can't read {}: {e}", path.display()))?,
+    };
+    text.parse().map_err(|e| format!("{} has a mistake:\n{e}", path.display()).into())
+}
+
+/// Everything a file sets, with names like "devices.camera" and "apps.org.example.chat.internet".
+fn entries(document: &DocumentMut) -> Vec<(String, &Item)> {
+    let mut entries = Vec::new();
+    for (table, items) in document.iter() {
+        let Some(items) = items.as_table_like() else {
+            entries.push((table.into(), items));
+            continue;
+        };
+        for (name, item) in items.iter() {
+            match item.as_table_like().filter(|_| table == "apps") {
+                Some(app) => {
+                    entries.extend(app.iter().map(|(key, item)| (format!("apps.{name}.{key}"), item)))
+                }
+                None => entries.push((format!("{table}.{name}"), item)),
+            }
+        }
+    }
+    entries
 }
 
 fn find(key: &str) -> Result<Place<'_>> {
@@ -219,7 +280,8 @@ pub fn parse(key: &str, text: &str) -> Result<Value> {
             _ => None,
         },
         Kind::Number { .. } => text.parse().ok().map(Value::Number),
-        Kind::Choice(_) | Kind::TimeZone => Some(Value::Text(text.to_string().into())),
+        Kind::Cores if text != "all" => text.parse().ok().map(Value::Number),
+        Kind::Choice(_) | Kind::TimeZone | Kind::Cores => Some(Value::Text(text.to_string().into())),
     };
     let value = value.ok_or_else(|| format!("{key} should be {}", setting.kind))?;
     setting.check(&value)?;
@@ -235,6 +297,8 @@ impl Setting {
             (Kind::TimeZone, Value::Text(name)) => {
                 !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c))
             }
+            (Kind::Cores, Value::Text(text)) => text == "all",
+            (Kind::Cores, Value::Number(number)) => (1.0..=9999.0).contains(number) && number.fract() == 0.0,
             _ => false,
         };
         if fits { Ok(()) } else { Err(format!("{} should be {}", self.key, self.kind).into()) }
@@ -244,7 +308,8 @@ impl Setting {
         let value = match self.kind {
             Kind::Switch => Value::Switch(item.as_bool()?),
             Kind::Number { .. } => Value::Number(item.as_float().or(item.as_integer().map(|n| n as f64))?),
-            Kind::Choice(_) | Kind::TimeZone => Value::Text(item.as_str()?.to_string().into()),
+            Kind::Cores if !item.is_str() => Value::Number(item.as_integer()? as f64),
+            Kind::Choice(_) | Kind::TimeZone | Kind::Cores => Value::Text(item.as_str()?.to_string().into()),
         };
         self.check(&value).is_ok().then_some(value)
     }
@@ -267,6 +332,7 @@ impl fmt::Display for Kind {
             Self::Number { min, max } => write!(f, "a number from {min} to {max}"),
             Self::Choice(choices) => f.write_str(&choices.join(", ")),
             Self::TimeZone => f.write_str("host or a time zone like Europe/Berlin"),
+            Self::Cores => f.write_str("all or a number"),
         }
     }
 }
@@ -288,7 +354,12 @@ mod tests {
     use super::*;
 
     fn config(text: &str) -> Config {
-        Config { path: "/nonexistent/config.toml".into(), document: text.parse().unwrap() }
+        Config {
+            // Nobody can create a folder there.
+            path: "/dev/null/config.toml".into(),
+            document: text.parse().unwrap(),
+            fixed: DocumentMut::new(),
+        }
     }
 
     #[test]
@@ -300,7 +371,8 @@ mod tests {
 
     #[test]
     fn unusable_values_become_the_default() {
-        let config = config("[appearance]\ndark_mode = \"pink\"\ntext_size = 2\n[devices]\ncamera = \"no\"\nx = 1\n");
+        let config =
+            config("[appearance]\ndark_mode = \"pink\"\ntext_size = 2\n[devices]\ncamera = \"no\"\nx = 1\n");
         assert_eq!(config.get("appearance.dark_mode").unwrap(), Value::Text("desktop".into()));
         assert_eq!(config.get("appearance.text_size").unwrap(), Value::Number(2.0));
         assert!(config.is_on("devices.camera"));
@@ -309,20 +381,52 @@ mod tests {
     }
 
     #[test]
+    fn fixed_settings_win_and_stay() {
+        let mut config =
+            config("[devices]\ncamera = true\nmicrophone = false\n[apps.\"a.b\"]\ninternet = false\n");
+        config.fixed =
+            "[devices]\ncamera = false\nlocation = 1\n[apps.\"c.d\"]\ninternet = false\n".parse().unwrap();
+        assert!(!config.is_on("devices.camera") && !config.is_on("devices.microphone"));
+        assert_eq!(config.fixed(), ["devices.camera", "apps.c.d.internet"]);
+        assert_eq!(config.apps().collect::<Vec<_>>(), ["a.b", "c.d"]);
+        let error = config.set("devices.camera", &Value::Switch(true)).unwrap_err().to_string();
+        assert!(error.contains(FIXED), "{error}");
+        // An unusable value doesn't fix anything.
+        assert!(!config.is_fixed("devices.location"));
+        assert_eq!(config.problems().len(), 1);
+    }
+
+    #[test]
+    fn cores_are_all_or_a_whole_number() {
+        assert_eq!(config("").get(CORES).unwrap(), Value::Text("all".into()));
+        assert_eq!(config("[performance]\ncores = 4").get(CORES).unwrap(), Value::Number(4.0));
+        for bad in ["cores = 0", "cores = 2.5", "cores = \"4\"", "cores = true"] {
+            assert_eq!(config(&format!("[performance]\n{bad}")).problems().len(), 1, "{bad}");
+        }
+        assert_eq!(parse(CORES, "all").unwrap(), Value::Text("all".into()));
+        assert_eq!(parse(CORES, "3").unwrap(), Value::Number(3.0));
+        assert!(parse(CORES, "1.5").is_err() && parse(CORES, "-1").is_err() && parse(CORES, "NaN").is_err());
+    }
+
+    #[test]
     fn keeps_what_the_user_wrote() {
         let folder = std::env::temp_dir().join(format!("apklander-config-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         let path = folder.join(FILE_NAME);
         fs::write(&path, "# Mine\n[devices]\ncamera = true # for calls\n").unwrap();
-        let mut config = Config::load(path.clone()).unwrap();
+        let load = || Config { document: read(&path).unwrap(), path: path.clone(), ..config("") };
+        let mut config = load();
         config.set("devices.camera", &Value::Switch(false)).unwrap();
+        config.set(CORES, &Value::Number(4.0)).unwrap();
+        config.set(CORES, &Value::Number(6.0)).unwrap();
         config.set("apps.org.example.chat.internet", &Value::Switch(false)).unwrap();
         let text = fs::read_to_string(&path).unwrap();
         assert_eq!(
             text,
-            "# Mine\n[devices]\ncamera = false # for calls\n\n[apps.\"org.example.chat\"]\ninternet = false\n"
+            "# Mine\n[devices]\ncamera = false # for calls\n\n[performance]\ncores = 6\n\n\
+             [apps.\"org.example.chat\"]\ninternet = false\n"
         );
-        let config = Config::load(path).unwrap();
+        let config = load();
         assert!(config.problems().is_empty());
         assert_eq!(config.apps().collect::<Vec<_>>(), ["org.example.chat"]);
         assert!(!config.is_on("apps.org.example.chat.internet") && config.is_on("apps.org.other.internet"));

@@ -2,6 +2,7 @@
 package io.github.drazere.apklander.bridge
 
 import android.hardware.HardwareBuffer
+import android.system.OsConstants
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -15,7 +16,13 @@ internal class Connection(private val fd: Int) {
 
     fun opened(window: Int, display: Int, label: String) = send(2) { putInt(window).putInt(display).putText(label) }
 
-    fun announce(window: Int, buffer: HardwareBuffer): Boolean = report(Native.announceBuffer(fd, window, buffer))
+    /** Returns false if that failed. */
+    fun announce(window: Int, buffer: HardwareBuffer): Boolean {
+        val result = Native.announceBuffer(fd, window, buffer)
+        // Then every other buffer has the same problem.
+        if (result == -OsConstants.EOPNOTSUPP) failed(window, NO_GPU) else report(result)
+        return result >= 0
+    }
 
     fun show(window: Int, buffer: Long) = send(4) { putInt(window).putLong(buffer) }
 
@@ -47,8 +54,11 @@ internal class Connection(private val fd: Int) {
     }
 
     // The reading thread notices a disconnect, so failures only need to be logged.
-    private fun report(result: Int): Boolean {
+    private fun report(result: Int) {
         if (result < 0) log("send failed: errno ${-result}")
-        return result >= 0
+    }
+
+    private companion object {
+        const val NO_GPU = "Android can't use this computer's GPU, and APKLander can't show apps without it yet"
     }
 }

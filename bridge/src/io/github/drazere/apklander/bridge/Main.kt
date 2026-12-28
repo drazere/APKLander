@@ -3,13 +3,18 @@ package io.github.drazere.apklander.bridge
 
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 import kotlin.system.exitProcess
 
-internal fun log(message: String) = println("apklander-bridge: $message")
+/** To Android's log, and to the terminal during development. */
+internal fun log(message: String) {
+    Log.i("apklander-bridge", message)
+    println("apklander-bridge: $message")
+}
 
 /** Usage: Main LIBRARY SOCKET UID, where UID is the Linux user allowed to connect. */
 fun main(args: Array<String>) {

@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=io.github.drazere.APKLander
+Exec=@bindir@/apklander daemon
+SystemdService=apklander.service

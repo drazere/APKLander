@@ -3,11 +3,14 @@
 #
 #   scripts/dev/bridge [DIR]   DIR holds bridge.jar and libbridge.so, by default dist/
 #
+# It doesn't get in the way of an installed one. To use it, start the daemon with
+#   APKLANDER_BRIDGE=~/.local/share/waydroid/data/local/tmp/apklander-dev/bridge.sock
+#
 # It runs until you press Ctrl+C. Waydroid has to be running. The first time, Android asks for permission in
 # Waydroid's own window, which "waydroid show-full-ui" opens.
 set -euo pipefail
 dir=$(realpath "${1:-$(dirname "$0")/../../dist}")
-remote=/data/local/tmp/apklander
+remote=/data/local/tmp/apklander-dev
 main=io.github.drazere.apklander.bridge.MainKt
 
 if ! command -v adb >/dev/null; then

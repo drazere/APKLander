@@ -1,0 +1,14 @@
+# The daemon starts this when the number of CPU cores in the settings changes, because only root can limit them.
+[Unit]
+Description=Set how many CPU cores Android may use (%i, where 0 is all of them)
+CollectMode=inactive-or-failed
+
+[Service]
+Type=oneshot
+ExecStart=@bindir@/apklander-setup cores %i
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict

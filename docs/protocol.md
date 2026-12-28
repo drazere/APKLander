@@ -36,7 +36,7 @@ How the daemon (Linux) and the bridge (Android) talk to each other.
 | 3 | New buffer | `window: u32, buffer: u64, width: u32, height: u32, fourcc: u32, modifier: u64, planes: u32`, then `offset: u32, stride: u32` for each plane. One dma-buf file descriptor per plane is attached |
 | 4 | Show buffer | `window: u32, buffer: u64` |
 | 5 | App closed | `window: u32` |
-| 6 | App failed to open | `window: u32, message: str` |
+| 6 | App failed to open, or can't be shown. The daemon closes the window | `window: u32, message: str` |
 | 7 | Installed app | `system: u32 (1 if it came with Android), length: u32, package: str of that length, label: str`. The icon is attached as a file descriptor of a PNG file |
 | 8 | All installed apps were sent | |
 | 9 | Finished a request | `request: u32, ok: u32, message: str`. The message says what went wrong |
@@ -49,6 +49,7 @@ The bridge sends the list of apps with a launcher icon after connecting, and aga
 | `text_size` | A number, where `1` is normal |
 | `timezone` | A name like `Europe/Berlin` |
 | `offline_apps` | Package names separated by spaces, or `*` for all apps |
+| `cores` | How many CPU cores ARM apps are told about, or `0` for the real number. Only root on the host can really limit them |
 
 A buffer is announced once and then shown many times. After a resize, the bridge announces new buffers and never shows the
 old ones again.

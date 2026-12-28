@@ -3,7 +3,10 @@
 
 use std::{
     collections::{BTreeSet, HashMap},
+    error::Error,
     os::fd::{AsFd, OwnedFd},
+    path::Path,
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -11,8 +14,9 @@ use rustix::fs::inotify;
 
 use crate::{
     Result,
+    android::{self, Found},
     bridge::Bridge,
-    config::{self, Config, SETTINGS, Value},
+    config::{self, CORES, Config, FIXED, SETTINGS, Value},
     dbus::{self, AppInfo, Command, Commands, Reply},
     desktop, keys,
     launcher::{self, Launcher},
@@ -41,9 +45,17 @@ const REFREEZE_DELAY: Duration = Duration::from_secs(2);
 /// Android's density at a scale of 1.
 const BASE_DPI: f64 = 160.0;
 
+enum Android {
+    /// The text says what went wrong, if anything did.
+    Stopped(Option<String>),
+    /// Another thread is starting it or looking for the bridge.
+    Starting,
+    Running(Bridge),
+}
+
 struct Daemon {
     backend: Box<dyn Backend>,
-    bridge: Bridge,
+    android: Android,
     commands: Commands,
     launcher: Launcher,
     config: Config,
@@ -51,7 +63,8 @@ struct Daemon {
     /// Unknown until the desktop has answered.
     desktop_is_dark: Option<bool>,
     /// What Android's settings were last set to.
-    android: HashMap<&'static str, String>,
+    applied: HashMap<&'static str, String>,
+    core_limiter: mpsc::Sender<(usize, Option<Reply<()>>)>,
     requests: HashMap<RequestId, Request>,
     next_request: RequestId,
     /// Set while Android is only awake for us. The time of the last sign of work.
@@ -86,15 +99,15 @@ struct App {
     held_keys: BTreeSet<u32>,
 }
 
-/// Runs until something fails, such as the desktop or Android going away.
+/// Runs until the desktop goes away. Android can stop and start again in the meantime.
 pub fn run() -> Result<()> {
-    let commands = dbus::serve()?;
     let backend = Box::new(Wayland::connect()?);
-    let (config, config_changes) = load_config()?;
-    let was_frozen = waydroid::is_frozen()?;
-    waydroid::unfreeze()?;
-    let bridge = Bridge::connect(&waydroid::bridge_socket()?)?;
+    let config = Config::load()?;
+    report_problems(&config);
+    let config_changes = watch_config()?;
     let launcher = Launcher::new()?;
+    // Last, because this tells systemd that nothing went wrong.
+    let commands = dbus::serve()?;
     let queue = commands.queue();
     desktop::watch_dark(move |dark| {
         queue.push(Command::DesktopIsDark(dark));
@@ -102,80 +115,196 @@ pub fn run() -> Result<()> {
     println!("apklander: ready");
     let mut daemon = Daemon {
         backend,
-        bridge,
+        android: Android::Stopped(None),
         commands,
         launcher,
         config,
         config_changes,
         desktop_is_dark: None,
-        android: HashMap::new(),
+        applied: HashMap::new(),
+        core_limiter: waydroid::core_limiter(),
         requests: HashMap::new(),
         next_request: 1,
-        woken_for_work: was_frozen.then(Instant::now),
+        woken_for_work: None,
         apps: HashMap::new(),
         next_window: 1,
         unfrozen_at: Instant::now(),
         caps_lock: false,
         num_lock: false,
     };
-    daemon.apply_settings()?;
+    daemon.start_android();
     daemon.run()
 }
 
-/// The settings, and something that becomes readable when the file changes.
-fn load_config() -> Result<(Config, OwnedFd)> {
+/// Becomes readable when a settings file may have changed.
+fn watch_config() -> Result<OwnedFd> {
     let path = config::path()?;
     let folder = path.parent().ok_or("the settings file has no folder")?;
     std::fs::create_dir_all(folder)?;
     let changes = inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK)?;
-    // Most programs replace files instead of writing to them, so the folder is watched.
-    let events = inotify::WatchFlags::CLOSE_WRITE | inotify::WatchFlags::MOVED_TO | inotify::WatchFlags::DELETE;
-    inotify::add_watch(&changes, folder, events)?;
-    let config = Config::load(path)?;
-    report_problems(&config);
-    Ok((config, changes))
+    inotify::add_watch(&changes, folder, CONFIG_EVENTS)?;
+    watch_fixed_config(&changes);
+    Ok(changes)
+}
+
+/// Most programs replace files instead of writing to them, so their folders are watched.
+const CONFIG_EVENTS: inotify::WatchFlags =
+    inotify::WatchFlags::CLOSE_WRITE.union(inotify::WatchFlags::MOVED_TO).union(inotify::WatchFlags::DELETE);
+
+/// The folder may not exist yet. On NixOS it stays the same, but leads through a link in /etc that is replaced.
+fn watch_fixed_config(changes: &OwnedFd) {
+    let folder = Path::new(FIXED).parent();
+    let _ = inotify::add_watch(changes, "/etc", inotify::WatchFlags::MOVED_TO | inotify::WatchFlags::CREATE);
+    let _ = folder.map(|folder| inotify::add_watch(changes, folder, CONFIG_EVENTS));
 }
 
 fn report_problems(config: &Config) {
     for problem in config.problems() {
-        eprintln!("apklander: settings: {problem}");
+        eprintln!("apklander: {problem}");
+    }
+}
+
+fn send(bridge: &Bridge, message: &ToBridge) {
+    if let Err(error) = bridge.send(message) {
+        // If the connection is gone, receiving notices that too, and deals with it.
+        eprintln!("apklander: {error}");
+    }
+}
+
+fn unfreeze() {
+    if let Err(error) = waydroid::unfreeze() {
+        eprintln!("apklander: {error}");
     }
 }
 
 impl Daemon {
     fn run(mut self) -> Result<()> {
         loop {
-            let timeout = [self.send_sizes()?, self.keep_unfrozen()?, self.refreeze()?].into_iter().flatten().min();
-            let others = [self.bridge.as_fd(), self.commands.as_fd(), self.config_changes.as_fd()];
+            let timeout =
+                [self.send_sizes(), self.keep_unfrozen(), self.refreeze()].into_iter().flatten().min();
+            let mut others = vec![self.commands.as_fd(), self.config_changes.as_fd()];
+            if let Android::Running(bridge) = &self.android {
+                others.push(bridge.as_fd());
+            }
             let ready = self.backend.wait(&others, timeout)?;
             for event in self.backend.take_events() {
-                self.window_event(event)?;
+                self.window_event(event);
+            }
+            if ready.get(2) == Some(&true) {
+                self.receive();
             }
             if ready[0] {
-                while let Some(message) = self.bridge.receive()? {
-                    self.bridge_message(message)?;
+                for command in self.commands.take() {
+                    self.command(command);
                 }
             }
             if ready[1] {
-                for command in self.commands.take() {
-                    self.command(command)?;
-                }
-            }
-            if ready[2] {
-                // What changed doesn't matter, because only one file is of interest.
+                // What changed doesn't matter, because only two files are of interest.
                 while rustix::io::read(&self.config_changes, &mut [0; 4096]).is_ok() {}
-                self.reload_config()?;
+                watch_fixed_config(&self.config_changes);
+                self.reload_config();
             }
         }
     }
 
-    fn command(&mut self, command: Command) -> Result<()> {
+    fn start_android(&mut self) {
+        if matches!(self.android, Android::Stopped(_)) {
+            self.set_android(Android::Starting);
+            android::find(true, self.commands.queue());
+        }
+    }
+
+    fn set_android(&mut self, android: Android) {
+        if let Android::Stopped(Some(problem)) = &android {
+            eprintln!("apklander: {problem}");
+        }
+        self.android = android;
+        self.commands.announce("StatusChanged");
+    }
+
+    fn is_running(&self) -> bool {
+        matches!(self.android, Android::Running(_))
+    }
+
+    /// The search for Android has ended.
+    fn android_found(&mut self, outcome: android::Outcome) {
+        match outcome {
+            Ok(Some(Found { bridge, was_frozen })) => {
+                self.set_android(Android::Running(bridge));
+                self.woken_for_work = was_frozen.then(Instant::now);
+                self.applied.clear();
+                self.apply_settings();
+                self.limit_cores(None);
+            }
+            // It was stopped on purpose, but someone has opened an app since.
+            Ok(None) if !self.apps.is_empty() => {
+                self.set_android(Android::Stopped(None));
+                self.start_android();
+            }
+            Ok(None) => self.set_android(Android::Stopped(None)),
+            Err(problem) => {
+                self.close_all(&problem);
+                self.set_android(Android::Stopped(Some(problem)));
+            }
+        }
+    }
+
+    /// Android has stopped, or only the bridge has. Android starts that again by itself.
+    fn android_lost(&mut self, error: &dyn Error) {
+        eprintln!("apklander: {error}");
+        self.close_all("Android has stopped");
+        for (_, request) in self.requests.drain() {
+            if let Request::App(reply) = request {
+                let _ = reply.try_send(Err("Android has stopped".into()));
+            }
+        }
+        self.woken_for_work = None;
+        self.set_android(Android::Starting);
+        android::find(false, self.commands.queue());
+    }
+
+    fn close_all(&mut self, reason: &str) {
+        for window in self.apps.keys().copied().collect::<Vec<_>>() {
+            self.reply(window, Err(reason.into()));
+            self.close(window);
+        }
+    }
+
+    fn receive(&mut self) {
+        while let Android::Running(bridge) = &self.android {
+            match bridge.receive() {
+                Ok(Some(message)) => self.bridge_message(message),
+                Ok(None) => return,
+                Err(error) => self.android_lost(&*error),
+            }
+        }
+    }
+
+    /// Does nothing while Android isn't running.
+    fn send(&self, message: &ToBridge) {
+        if let Android::Running(bridge) = &self.android {
+            send(bridge, message);
+        }
+    }
+
+    fn command(&mut self, command: Command) {
         // Whoever asked may have stopped waiting, so failing to answer is fine.
         match command {
             Command::Open { package, token, reply } => {
                 self.open(package, token, reply);
                 // The time zone may have changed since the last time.
-                return self.apply_settings();
+                self.apply_settings();
+            }
+            Command::StartAndroid => self.start_android(),
+            Command::Status { reply } => {
+                let _ = reply.try_send(Ok(match &self.android {
+                    Android::Stopped(problem) => ("stopped", problem.clone().unwrap_or_default()),
+                    Android::Starting => ("starting", String::new()),
+                    Android::Running(_) => ("running", String::new()),
+                }));
+            }
+            Command::Fixed { reply } => {
+                let _ = reply.try_send(Ok(self.config.fixed()));
             }
             Command::Settings { reply } => {
                 let get = |key| self.config.get(key).ok().map(|value| (key, value));
@@ -183,8 +312,12 @@ impl Daemon {
             }
             Command::Set { key, value, reply } => {
                 let result = self.set(&key, &value).map_err(|error| error.to_string());
-                let _ = reply.try_send(result);
-                return self.apply_settings();
+                self.apply_settings();
+                if key == CORES && result.is_ok() {
+                    self.limit_cores(Some(reply));
+                } else {
+                    let _ = reply.try_send(result);
+                }
             }
             Command::Apps { reply } => {
                 let info = |app: launcher::App| AppInfo {
@@ -195,40 +328,56 @@ impl Daemon {
                 let _ = reply.try_send(Ok(self.launcher.apps().map(info).collect()));
             }
             Command::ShowInMenu { package, shown, reply } => {
-                let _ = reply.try_send(self.launcher.show(&package, shown).map_err(|error| error.to_string()));
+                let _ =
+                    reply.try_send(self.launcher.show(&package, shown).map_err(|error| error.to_string()));
                 self.commands.announce("AppsChanged");
             }
-            Command::App { package, action, reply } => return self.act_on_app(&package, action, reply),
+            Command::App { package, action, reply } => self.act_on_app(&package, action, reply),
             Command::DesktopIsDark(dark) => {
                 self.desktop_is_dark = Some(dark);
-                return self.apply_settings();
+                self.apply_settings();
             }
+            Command::Android(outcome) => self.android_found(outcome),
         }
-        Ok(())
     }
 
     fn set(&mut self, key: &str, value: &Value) -> Result<()> {
         // The file may have been edited just now.
-        self.config = Config::load(config::path()?)?;
+        self.config = Config::load()?;
         self.config.set(key, value)?;
         self.commands.announce(if key.starts_with("apps.") { "AppsChanged" } else { "SettingsChanged" });
         Ok(())
     }
 
-    fn reload_config(&mut self) -> Result<()> {
-        match Config::load(config::path()?) {
-            Ok(config) if config == self.config => return Ok(()),
+    fn reload_config(&mut self) {
+        match Config::load() {
+            Ok(config) if config == self.config => return,
             Ok(config) => self.config = config,
             // Someone may be in the middle of editing it. The last good settings stay.
-            Err(error) => {
-                eprintln!("apklander: settings: {error}");
-                return Ok(());
-            }
+            Err(error) => return eprintln!("apklander: {error}"),
         }
         report_problems(&self.config);
         self.commands.announce("SettingsChanged");
         self.commands.announce("AppsChanged");
-        self.apply_settings()
+        self.apply_settings();
+        self.limit_cores(None);
+    }
+
+    /// How many CPU cores Android may use. 0 if that isn't limited.
+    fn wanted_cores(&self) -> usize {
+        match self.config.get(CORES) {
+            Ok(Value::Number(number)) if (number as usize) < waydroid::cores() => number as usize,
+            _ => 0,
+        }
+    }
+
+    /// The limit is gone each time Android stops. The bridge separately tells apps how many cores there are.
+    fn limit_cores(&self, reply: Option<Reply<()>>) {
+        if self.is_running() {
+            let _ = self.core_limiter.send((self.wanted_cores(), reply));
+        } else if let Some(reply) = reply {
+            let _ = reply.try_send(Ok(()));
+        }
     }
 
     /// What Android's settings should be.
@@ -257,62 +406,70 @@ impl Daemon {
             ("microphone", text("devices.microphone")),
             ("camera", text("devices.camera")),
             ("location", text("devices.location")),
+            ("cores", self.wanted_cores().to_string()),
             ("offline_apps", blocked.join(" ")),
         ];
         dark.into_iter().chain(others).collect()
     }
 
     /// Tells Android about settings that changed.
-    fn apply_settings(&mut self) -> Result<()> {
+    fn apply_settings(&mut self) {
+        if !self.is_running() {
+            return;
+        }
         for (key, value) in self.wanted_settings() {
-            if self.android.get(key) == Some(&value) {
+            if self.applied.get(key) == Some(&value) {
                 continue;
             }
-            let request = self.request(Request::Setting(key))?;
-            self.bridge.send(&ToBridge::Set { request, key, value: &value })?;
-            self.android.insert(key, value);
+            let request = self.request(Request::Setting(key));
+            self.send(&ToBridge::Set { request, key, value: &value });
+            self.applied.insert(key, value);
         }
-        Ok(())
     }
 
-    fn act_on_app(&mut self, package: &str, action: AppAction, reply: Reply<()>) -> Result<()> {
+    fn act_on_app(&mut self, package: &str, action: AppAction, reply: Reply<()>) {
+        if !self.is_running() {
+            self.start_android();
+            let _ = reply.try_send(Err("Android is still starting. Try again in a moment".into()));
+            return;
+        }
         if !self.launcher.has(package) {
             let _ = reply.try_send(Err(format!("{package} isn't installed")));
-            return Ok(());
+            return;
         }
-        let request = self.request(Request::App(reply))?;
-        self.bridge.send(&ToBridge::App { request, action, package })
+        let request = self.request(Request::App(reply));
+        self.send(&ToBridge::App { request, action, package });
     }
 
     /// Prepares for asking Android to do something, which needs it to be awake.
-    fn request(&mut self, request: Request) -> Result<RequestId> {
-        if self.woken_for_work.is_some() || (self.apps.is_empty() && waydroid::is_frozen()?) {
-            waydroid::unfreeze()?;
+    fn request(&mut self, request: Request) -> RequestId {
+        if self.woken_for_work.is_some() || (self.apps.is_empty() && waydroid::is_frozen().unwrap_or(false)) {
+            unfreeze();
             self.woken_for_work = Some(Instant::now());
         }
         let id = self.next_request;
         self.next_request = self.next_request.wrapping_add(1);
         self.requests.insert(id, request);
-        Ok(id)
+        id
     }
 
     /// Freezes Android again if it was only woken up for a request. Returns when to call this again.
-    fn refreeze(&mut self) -> Result<Option<Duration>> {
-        let Some(last_work) = self.woken_for_work else {
-            return Ok(None);
-        };
+    fn refreeze(&mut self) -> Option<Duration> {
+        let last_work = self.woken_for_work?;
         if !self.apps.is_empty() {
             // From here on the bridge decides, by keeping Android's screen on.
             self.woken_for_work = None;
-            return Ok(None);
+            return None;
         }
         let wait = REFREEZE_DELAY.saturating_sub(last_work.elapsed());
         if !self.requests.is_empty() || !wait.is_zero() {
-            return Ok(Some(wait.max(UNFREEZE_INTERVAL)));
+            return Some(wait.max(UNFREEZE_INTERVAL));
         }
         self.woken_for_work = None;
-        waydroid::freeze()?;
-        Ok(None)
+        if let Err(error) = waydroid::freeze() {
+            eprintln!("apklander: {error}");
+        }
+        None
     }
 
     fn open(&mut self, package: String, token: Option<String>, reply: Reply<()>) {
@@ -325,14 +482,20 @@ impl Daemon {
             let _ = reply.try_send(Ok(()));
             return;
         }
-        if let Err(error) = waydroid::unfreeze() {
-            let _ = reply.try_send(Err(error.to_string()));
-            return;
+        if self.is_running() {
+            unfreeze();
+        } else {
+            if self.apps.is_empty() {
+                // This takes a while, and nothing else would show that something is happening.
+                let text = "The app opens when Android is ready.";
+                std::thread::spawn(|| dbus::notify(dbus::NAME, "Starting Android", text));
+            }
+            self.start_android();
         }
         self.unfrozen_at = Instant::now();
         let window = self.next_window;
         self.next_window += 1;
-        // The bridge hears about it once the desktop has decided on a size.
+        // The bridge hears about it once the desktop has decided on a size and Android is running.
         self.backend.open(window, &package, &launcher::app_id(&package));
         let app = App {
             package,
@@ -353,51 +516,54 @@ impl Daemon {
     /// Waydroid freezes Android when Android's screen turns off. The bridge keeps it on while apps are open, but
     /// it could turn off just before the bridge hears about the first one. So this checks until the app is
     /// visible. Returns when to call this again.
-    fn keep_unfrozen(&mut self) -> Result<Option<Duration>> {
-        if self.apps.values().all(|app| app.shown) {
-            return Ok(None);
+    fn keep_unfrozen(&mut self) -> Option<Duration> {
+        if !self.is_running() || self.apps.values().all(|app| app.shown) {
+            return None;
         }
         if self.unfrozen_at.elapsed() >= UNFREEZE_INTERVAL {
-            waydroid::unfreeze()?;
+            unfreeze();
             self.unfrozen_at = Instant::now();
         }
-        Ok(Some(UNFREEZE_INTERVAL))
+        Some(UNFREEZE_INTERVAL)
     }
 
     /// Tells Android about new window sizes. Returns when to call this again.
-    fn send_sizes(&mut self) -> Result<Option<Duration>> {
+    fn send_sizes(&mut self) -> Option<Duration> {
+        let Android::Running(bridge) = &self.android else {
+            return None;
+        };
         let mut next: Option<Duration> = None;
         for (&window, app) in &mut self.apps {
             let Some(size) = app.size.filter(|size| app.sent_size != Some(*size)) else {
                 continue;
             };
             if app.sent_size.is_none() {
-                self.bridge.send(&ToBridge::Open { window, size, package: &app.package })?;
+                send(bridge, &ToBridge::Open { window, size, package: &app.package });
             } else {
                 let wait = RESIZE_INTERVAL.saturating_sub(app.resized_at.elapsed());
                 if !wait.is_zero() {
                     next = Some(next.map_or(wait, |next| next.min(wait)));
                     continue;
                 }
-                self.bridge.send(&ToBridge::Resize { window, size })?;
+                send(bridge, &ToBridge::Resize { window, size });
             }
             app.sent_size = Some(size);
             app.resized_at = Instant::now();
         }
-        Ok(next)
+        next
     }
 
-    fn bridge_message(&mut self, message: FromBridge) -> Result<()> {
+    fn bridge_message(&mut self, message: FromBridge) {
         if let Some(last_work) = &mut self.woken_for_work {
             *last_work = Instant::now();
         }
         match message {
             FromBridge::Hello { version } if version != VERSION => {
-                return Err(format!(
-                    "the bridge in Android uses protocol version {version}, but this is {VERSION}. \
-                     Update both to the same release."
-                )
-                .into());
+                eprintln!("apklander: the bridge uses protocol version {version}, but this is {VERSION}");
+                let problem = "APKLander was updated, but part of it is still running in the old version. \
+                               Restart the computer to finish the update";
+                self.close_all(problem);
+                self.set_android(Android::Stopped(Some(problem.into())));
             }
             FromBridge::Hello { .. } => {}
             FromBridge::Opened { window, label } => {
@@ -417,8 +583,15 @@ impl Daemon {
             FromBridge::Closed { window } => self.close(window),
             FromBridge::Failed { window, message } => {
                 eprintln!("apklander: {message}");
-                self.reply(window, Err(message));
+                if let Some(app) = self.apps.get(&window).filter(|app| app.reply.is_none()) {
+                    // Whoever opened it has already heard that it worked.
+                    let package = app.package.clone();
+                    std::thread::spawn(move || dbus::notify_error(&package, &message));
+                } else {
+                    self.reply(window, Err(message));
+                }
                 self.close(window);
+                self.send(&ToBridge::Close { window });
             }
             // Windows work without menu entries, so failing here isn't fatal.
             FromBridge::App { system, package, label, icon } => {
@@ -442,7 +615,6 @@ impl Daemon {
                 None => {}
             },
         }
-        Ok(())
     }
 
     fn reply(&mut self, window: WindowId, result: std::result::Result<(), String>) {
@@ -458,97 +630,90 @@ impl Daemon {
         self.commands.announce("AppsChanged");
     }
 
-    fn window_event(&mut self, event: Event) -> Result<()> {
+    fn window_event(&mut self, event: Event) {
         match event {
             Event::Resized { window, width, height, scale } => {
                 if let Some(app) = self.apps.get_mut(&window) {
                     let dpi = (BASE_DPI * scale).round() as u32;
                     app.size = Some(DisplaySize { width: width.max(1), height: height.max(1), dpi });
                 }
-                Ok(())
             }
             Event::CloseRequested { window } => {
                 self.reply(window, Err("the window was closed".into()));
                 self.close(window);
-                self.bridge.send(&ToBridge::Close { window })
+                self.send(&ToBridge::Close { window })
             }
-            Event::BufferReleased { window, buffer } => {
-                self.bridge.send(&ToBridge::Release { window, buffer })
-            }
+            Event::BufferReleased { window, buffer } => self.send(&ToBridge::Release { window, buffer }),
             Event::Locks { caps, num } => {
                 (self.caps_lock, self.num_lock) = (caps, num);
-                Ok(())
             }
-            Event::KeyboardFocus { window, focused: true } => self.bridge.send(&ToBridge::Focus { window }),
+            Event::KeyboardFocus { window, focused: true } => self.send(&ToBridge::Focus { window }),
             Event::KeyboardFocus { window, focused: false } => {
                 // The desktop doesn't say when these are released, so they would stay down forever.
                 let held = self.apps.get(&window).map(|app| app.held_keys.clone()).unwrap_or_default();
-                held.into_iter().try_for_each(|code| self.key(window, code, KeyAction::Release))
+                for code in held {
+                    self.key(window, code, KeyAction::Release);
+                }
             }
             Event::Key { window, code, action } => self.key(window, code, action),
             Event::PointerMoved { window, x, y } => {
                 let Some(app) = self.apps.get_mut(&window) else {
-                    return Ok(());
+                    return;
                 };
                 app.pointer = (x, y);
-                self.bridge.send(&match app.mouse_down {
+                let message = match app.mouse_down {
                     true => ToBridge::Touch { window, phase: TouchPhase::Move, id: MOUSE_FINGER, x, y },
                     false => ToBridge::Hover { window, inside: true, x, y },
-                })
+                };
+                self.send(&message);
             }
             Event::PointerLeft { window } => {
                 let Some(app) = self.apps.get_mut(&window) else {
-                    return Ok(());
+                    return;
                 };
                 let (x, y) = app.pointer;
                 if std::mem::take(&mut app.mouse_down) {
-                    self.bridge.send(&ToBridge::Touch {
-                        window,
-                        phase: TouchPhase::Up,
-                        id: MOUSE_FINGER,
-                        x,
-                        y,
-                    })?;
+                    self.send(&ToBridge::Touch { window, phase: TouchPhase::Up, id: MOUSE_FINGER, x, y });
                 }
-                self.bridge.send(&ToBridge::Hover { window, inside: false, x, y })
+                self.send(&ToBridge::Hover { window, inside: false, x, y })
             }
             Event::Button { window, button, pressed } => self.button(window, button, pressed),
             Event::Scrolled { window, horizontal, vertical } => {
                 let Some(app) = self.apps.get(&window) else {
-                    return Ok(());
+                    return;
                 };
                 let (x, y) = app.pointer;
-                self.bridge.send(&ToBridge::Scroll { window, x, y, horizontal, vertical })
+                self.send(&ToBridge::Scroll { window, x, y, horizontal, vertical })
             }
             Event::Touch { window, id, phase, x, y } => {
-                self.bridge.send(&ToBridge::Touch { window, phase, id: id as u32, x, y })
+                self.send(&ToBridge::Touch { window, phase, id: id as u32, x, y })
             }
         }
     }
 
     /// The left button is a finger, because that is what apps are made for. The side button goes back.
-    fn button(&mut self, window: WindowId, button: u32, pressed: bool) -> Result<()> {
+    fn button(&mut self, window: WindowId, button: u32, pressed: bool) {
         let Some(app) = self.apps.get_mut(&window) else {
-            return Ok(());
+            return;
         };
         match button {
             BUTTON_LEFT => {
                 app.mouse_down = pressed;
                 let phase = if pressed { TouchPhase::Down } else { TouchPhase::Up };
                 let (x, y) = app.pointer;
-                self.bridge.send(&ToBridge::Touch { window, phase, id: MOUSE_FINGER, x, y })
+                self.send(&ToBridge::Touch { window, phase, id: MOUSE_FINGER, x, y })
             }
             BUTTON_SIDE | BUTTON_BACK => {
                 let action = if pressed { KeyAction::Press } else { KeyAction::Release };
-                self.bridge.send(&ToBridge::Key { window, action, keycode: keys::BACK, meta: 0 })
+                self.send(&ToBridge::Key { window, action, keycode: keys::BACK, meta: 0 })
             }
-            _ => Ok(()),
+            _ => {}
         }
     }
 
-    fn key(&mut self, window: WindowId, code: u32, action: KeyAction) -> Result<()> {
+    fn key(&mut self, window: WindowId, code: u32, action: KeyAction) {
         let Some(app) = self.apps.get_mut(&window) else {
-            return Ok(());
+            return;
         };
         if action == KeyAction::Release {
             app.held_keys.remove(&code);
@@ -556,9 +721,9 @@ impl Daemon {
             app.held_keys.insert(code);
         }
         let Some(keycode) = keys::to_android(code) else {
-            return Ok(());
+            return;
         };
         let meta = keys::meta(app.held_keys.iter().copied(), self.caps_lock, self.num_lock);
-        self.bridge.send(&ToBridge::Key { window, action, keycode, meta })
+        self.send(&ToBridge::Key { window, action, keycode, meta })
     }
 }

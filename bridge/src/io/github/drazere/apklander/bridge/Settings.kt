@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.drazere.apklander.bridge
 
+import java.io.File
 import java.util.TimeZone
 
 /** Changes Android's settings. Slow, so not for the main thread. Every function returns what went wrong, or null. */
@@ -26,11 +27,31 @@ internal class Settings(private val system: AndroidSystem, private val onBadgeCh
             }
             null
         }
+        "cores" -> setCores(value.toInt())
         "offline_apps" -> {
             offlineApps = value.split(' ').filter { it.isNotEmpty() }
             updateFirewall()
         }
         else -> "unknown setting $key"
+    }
+
+    /**
+     * Limits how many CPU cores ARM apps are told about. 0 means all of them. The ARM translator shows them these
+     * files, which exist if it's installed. Apps that are already open keep the old number.
+     */
+    private fun setCores(count: Int): String? {
+        for (name in listOf("cpuinfo.arm.txt", "cpuinfo.arm64.txt")) {
+            val all = File("/system/etc/apklander", name)
+            if (!all.exists()) continue
+            val cores = all.readText().trim().split("\n\n")
+            val shown = if (count == 0) cores else cores.take(count)
+            val file = File("/data/local/tmp/apklander", name)
+            val new = File("$file.new")
+            new.writeText(shown.joinToString("\n\n", postfix = "\n\n"))
+            new.setReadable(true, false)
+            if (!new.renameTo(file)) return "can't replace $file"
+        }
+        return null
     }
 
     /** Has to be called again after an app was installed, because rules are about user IDs. */

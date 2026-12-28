@@ -1,0 +1,231 @@
+#!/usr/bin/env bash
+# Puts APKLander's part for Android into Waydroid, or removes it. Needs root.
+#
+#   apklander-setup install [--bridge DIR] [--arm-translator DIR|download]
+#   apklander-setup remove
+#   apklander-setup cores NUMBER   Limit Android to so many CPU cores until it stops. 0 means all of them
+#
+# "install" and "remove" only change these, and only if needed:
+#   - files in /var/lib/waydroid/overlay/system, which Waydroid shows inside Android. It keeps a list of its files
+#     in /var/lib/waydroid/apklander-files
+#   - with an ARM translator, the lines about ARM in /var/lib/waydroid/waydroid.cfg. Waydroid then has to apply
+#     them, which "waydroid upgrade --offline" does. That stops Android if it's running
+#
+# Android sees new files the next time it starts. Packages run "install" each time before Waydroid's service starts.
+# Without --arm-translator, a translator that this script has installed before is removed.
+#
+# The ARM translator is libndk_translation, which belongs to Google. "download" gets it from
+# github.com/supremegamers and checks that it's the expected version.
+set -euo pipefail
+umask 022
+
+waydroid=/var/lib/waydroid
+overlay=$waydroid/overlay/system
+list=$waydroid/apklander-files
+config=$waydroid/waydroid.cfg
+
+translator_commit=68734c52556d3d7a6db34c603dd9276915c29f2f
+translator_sha256=a142d1586c9eafb5edf62277110f2128bc03066179a6783bcaa33ee322e1cbd0
+translator_url=https://github.com/supremegamers/vendor_google_proprietary_ndk_translation-prebuilt/archive
+
+arm_keys='^ro[.](product[.]cpu[.]abilist(32|64)?|dalvik[.]vm[.](native[.]bridge|isa[.]arm(64)?))[[:space:]]*='
+arm_properties='ro.product.cpu.abilist = x86_64,x86,arm64-v8a,armeabi-v7a,armeabi
+ro.product.cpu.abilist32 = x86,armeabi-v7a,armeabi
+ro.product.cpu.abilist64 = x86_64,arm64-v8a
+ro.dalvik.vm.native.bridge = libndk_translation.so
+ro.dalvik.vm.isa.arm = x86
+ro.dalvik.vm.isa.arm64 = x86_64'
+
+fail() {
+  echo "apklander-setup: $*" >&2
+  exit 1
+}
+
+usage() {
+  sed -n '2,/^set /s/^# \{0,1\}//p' "$0"
+  exit "$1"
+}
+
+# Files are replaced in one step, because Android may be using the old ones.
+files=()
+put() { # $1: mode, $2: source, $3: path inside Android's /system
+  local target=$overlay/$3
+  files+=("$3")
+  if [ -L "$target" ] || ! cmp -s "$2" "$target"; then
+    mkdir -p "${target%/*}"
+    install -m "$1" "$2" "$target.new"
+    mv -T "$target.new" "$target"
+  fi
+}
+put_link() { # $1: where it leads, $2: path inside Android's /system
+  files+=("$2")
+  if [ "$(readlink "$overlay/$2")" != "$1" ]; then
+    mkdir -p "$overlay/$(dirname "$2")"
+    ln -s "$1" "$overlay/$2.new"
+    mv -T "$overlay/$2.new" "$overlay/$2"
+  fi
+}
+
+# Removes files from an earlier install that "put" wasn't called for, and folders that are empty now.
+finish_files() {
+  local file
+  if [ -e "$list" ]; then
+    while IFS= read -r file; do
+      case /$file/ in */../* | //*) fail "$list has a strange line: $file" ;; esac
+      rm -f "${overlay:?}/$file"
+      (cd "$overlay" 2>/dev/null && rmdir -p --ignore-fail-on-non-empty "$(dirname "$file")" 2>/dev/null) || true
+    done < <(comm -23 <(sort "$list") <(printf '%s\n' "${files[@]}" | sort))
+  fi
+  if [ ${#files[@]} = 0 ]; then
+    rm -f "$list"
+  else
+    printf '%s\n' "${files[@]}" >"$list"
+  fi
+}
+
+# ARM apps don't see the real /proc/cpuinfo. They get a file that comes with the translator, which describes a
+# very slow CPU with two cores. VLC then lowers its picture quality, for example. This prints a file with the
+# real number of cores and the real speed. The other details stay as the translator needs them.
+honest_cpuinfo() { # $1: the translator's file
+  awk -v RS= -v cores="$(nproc --all)" -v speed="$(awk -F': ' '/^bogomips/ { print $2; exit }' /proc/cpuinfo)" '
+    NR == 1 {
+      for (i = 0; i < cores; i++) {
+        core = $0
+        sub(/processor[ \t]*: *[0-9]+/, "processor\t: " i, core)
+        sub(/BogoMIPS[ \t]*: *[0-9.]+/, "BogoMIPS\t: " speed, core)
+        print core "\n"
+      }
+    }' "$1"
+}
+
+put_translator() { # $1: folder with the translator's "prebuilts"
+  [ -e "$1/lib64/libndk_translation.so" ] || fail "$1 doesn't contain the ARM translator"
+  local file mode name
+  while IFS= read -r file; do
+    mode=644
+    case $file in
+    # Lets the kernel start ARM programs. Android shares that setting with this computer, so it's left out.
+    # Apps only need ARM libraries.
+    etc/binfmt_misc/* | etc/init/* | bin/ndk_translation_program_runner_binfmt_misc*) continue ;;
+    etc/cpuinfo.*) continue ;;
+    bin/*) mode=755 ;;
+    esac
+    put $mode "$1/$file" "$file"
+  done < <(cd "$1" && find . -type f -printf '%P\n')
+  for name in cpuinfo.arm.txt cpuinfo.arm64.txt; do
+    honest_cpuinfo "$1/etc/$name" >"$tmp/$name"
+    grep -q '^processor' "$tmp/$name" || fail "$1/etc/$name isn't as expected"
+    put 644 "$tmp/$name" "etc/apklander/$name"
+    # This way the bridge can change them later, without root.
+    put_link "/data/local/tmp/apklander/$name" "etc/$name"
+  done
+}
+
+download_translator() {
+  local cache=/var/cache/apklander/$translator_commit
+  if [ ! -e "$cache" ]; then
+    echo "Downloading the ARM translator…" >&2
+    curl -fsSL -o "$tmp/translator.zip" "$translator_url/$translator_commit.zip"
+    echo "$translator_sha256  $tmp/translator.zip" | sha256sum --check --quiet >&2
+    unzip -q "$tmp/translator.zip" -d "$tmp/translator"
+    mkdir -p "${cache%/*}"
+    mv "$tmp/translator/vendor_google_proprietary_ndk_translation-prebuilt-$translator_commit/prebuilts" "$cache"
+  fi
+  echo "$cache"
+}
+
+set_arm_properties() { # $1: the lines for the [properties] section, or nothing
+  local new
+  new=$(awk -v keys="$arm_keys" -v add="$1" '
+    $0 ~ keys { next }
+    { print }
+    /^\[properties\]$/ && add != "" { print add }' "$config")
+  grep -q '^\[properties\]$' <<<"$new" || fail "unexpected $config, not changing it"
+  if [ "$new" != "$(<"$config")" ]; then
+    install -m 644 <(echo "$new") "$config.new"
+    mv "$config.new" "$config"
+  elif [ "$(sort <<<"${1// = /=}")" = "$({ grep -E "$arm_keys" "$waydroid/waydroid_base.prop" || true; } | sort)" ]; then
+    return # Waydroid has already applied them.
+  fi
+  waydroid upgrade --offline
+}
+
+need_waydroid() {
+  if [ ! -e "$config" ] || [ ! -e "$waydroid/waydroid_base.prop" ]; then
+    echo "Waydroid has no Android yet, so there is nothing to do. Run this again after: waydroid init"
+    exit
+  fi
+}
+
+# The first threads of each core come first, so that a few cores are as fast as possible.
+cores_by_speed() {
+  local file cpu
+  for file in /sys/devices/system/cpu/cpu[0-9]*/topology/thread_siblings_list; do
+    cpu=${file#/sys/devices/system/cpu/cpu}
+    cpu=${cpu%%/*}
+    echo "$cpu $(<"$file")"
+  done | awk '{
+      split($2, siblings, /[,-]/)
+      print ($1 == siblings[1] ? 0 : 1), $1
+    }' | sort -n -k1,1 -k2,2 | cut -d' ' -f2
+}
+
+limit_cores() { # $1: number of cores, or 0
+  local setting=/sys/fs/cgroup/lxc.payload.waydroid/cpuset.cpus
+  [[ $1 =~ ^[0-9]{1,4}$ ]] || usage 2
+  [ -e $setting ] || fail "Android isn't running, or this computer doesn't use version 2 of control groups"
+  if [ "$1" = 0 ]; then
+    # Linux doesn't allow removing the limit while programs are running.
+    cat /sys/devices/system/cpu/online >$setting
+  else
+    cores_by_speed | head -n "$1" | sort -n | paste -sd, >$setting
+  fi
+}
+
+command=${1:-}
+case $command in
+install | remove | cores) shift ;;
+-h | --help) usage 0 ;;
+*) usage 2 ;;
+esac
+[ "$(id -u)" = 0 ] || fail "this needs root"
+
+if [ "$command" = cores ]; then
+  limit_cores "${1:-}"
+  exit
+fi
+
+bridge=@bridge@
+translator=
+while [ $# -gt 0 ]; do
+  case $command,$1,${2:-} in
+  install,--bridge,?*) bridge=$2 ;;
+  install,--arm-translator,?*) translator=$2 ;;
+  *) usage 2 ;;
+  esac
+  shift 2
+done
+
+need_waydroid
+had_translator=
+if grep -qs '^lib64/libndk_translation.so$' "$list"; then had_translator=1; fi
+[ "$command" = install ] || [ -e "$list" ] || exit 0
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+if [ "$command" = install ]; then
+  [ "$translator" != download ] || translator=$(download_translator)
+  put 644 "$bridge/bridge.jar" framework/apklander-bridge.jar
+  put 644 "$bridge/libbridge.so" lib64/libapklander-bridge.so
+  put 644 "$bridge/apklander.rc" etc/init/apklander.rc
+  [ -z "$translator" ] || put_translator "$translator"
+fi
+finish_files
+if [ -n "$translator" ]; then
+  set_arm_properties "$arm_properties"
+elif [ -n "$had_translator" ]; then
+  set_arm_properties ""
+fi
+if ! grep -q '^mount_overlays = True$' "$config"; then
+  echo "Waydroid doesn't use $overlay, because mount_overlays isn't True in $config" >&2
+fi

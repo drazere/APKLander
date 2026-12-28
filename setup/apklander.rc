@@ -1,0 +1,21 @@
+# Starts APKLander's part inside Android. Android's init reads this file from /system/etc/init.
+
+service apklander-bridge /system/bin/app_process / io.github.drazere.apklander.bridge.MainKt \
+        /system/lib64/libapklander-bridge.so /data/local/tmp/apklander/bridge.sock ${waydroid.host.uid}
+    setenv CLASSPATH /system/framework/apklander-bridge.jar
+    user shell
+    group shell input log sdcard_rw sdcard_r inet net_bw_stats readproc
+    disabled
+
+on post-fs-data
+    mkdir /data/local/tmp/apklander 0755 shell shell
+    # ARM apps read these instead of /proc/cpuinfo. The bridge changes them when the number of cores is limited.
+    copy /system/etc/apklander/cpuinfo.arm.txt /data/local/tmp/apklander/cpuinfo.arm.txt
+    copy /system/etc/apklander/cpuinfo.arm64.txt /data/local/tmp/apklander/cpuinfo.arm64.txt
+    chown shell shell /data/local/tmp/apklander/cpuinfo.arm.txt
+    chown shell shell /data/local/tmp/apklander/cpuinfo.arm64.txt
+    chmod 0644 /data/local/tmp/apklander/cpuinfo.arm.txt
+    chmod 0644 /data/local/tmp/apklander/cpuinfo.arm64.txt
+
+on property:sys.boot_completed=1
+    start apklander-bridge
