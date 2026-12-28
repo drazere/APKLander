@@ -21,6 +21,9 @@ namespace
 {
 const QString NAME = u"io.github.drazere.APKLander"_s;
 const QString PATH = u"/io/github/drazere/APKLander"_s;
+
+/// Opening an app can include starting Android.
+constexpr int TIMEOUT_MS = 6 * 60 * 1000;
 }
 
 Daemon::Daemon(QObject *parent)
@@ -29,13 +32,17 @@ Daemon::Daemon(QObject *parent)
     auto bus = QDBusConnection::sessionBus();
     bus.connect(NAME, PATH, NAME, u"SettingsChanged"_s, this, SLOT(loadSettings()));
     bus.connect(NAME, PATH, NAME, u"AppsChanged"_s, this, SLOT(loadApps()));
+    bus.connect(NAME, PATH, NAME, u"StatusChanged"_s, this, SLOT(loadStatus()));
 
     auto watcher = new QDBusServiceWatcher(NAME, bus, QDBusServiceWatcher::WatchForOwnerChange, this);
-    connect(watcher, &QDBusServiceWatcher::serviceRegistered, this, [this] {
-        loadSettings();
-        loadApps();
-    });
+    connect(watcher, &QDBusServiceWatcher::serviceRegistered, this, &Daemon::load);
     connect(watcher, &QDBusServiceWatcher::serviceUnregistered, this, [this] { setState(Stopped); });
+    load();
+}
+
+void Daemon::load()
+{
+    loadStatus();
     loadSettings();
     loadApps();
 }
@@ -47,9 +54,13 @@ void Daemon::setState(State state)
         Q_EMIT stateChanged();
         if (state == Stopped) {
             m_settings.clear();
+            m_fixed.clear();
             m_apps.clear();
+            m_android.clear();
+            m_problem.clear();
             Q_EMIT settingsChanged();
             Q_EMIT appsChanged();
+            Q_EMIT statusChanged();
         }
     }
 }
@@ -58,7 +69,7 @@ void Daemon::call(const QString &method, const QVariantList &arguments, const Ha
 {
     auto message = QDBusMessage::createMethodCall(NAME, PATH, NAME, method);
     message.setArguments(arguments);
-    auto watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(message), this);
+    auto watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(message, TIMEOUT_MS), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, onReply] {
         watcher->deleteLater();
         const auto reply = watcher->reply();
@@ -69,16 +80,35 @@ void Daemon::call(const QString &method, const QVariantList &arguments, const Ha
             }
             return;
         }
-        if (watcher->error().type() == QDBusError::ServiceUnknown) {
+        // The daemon's own errors are all called "Failed". Others mean that it isn't there, or couldn't start.
+        if (watcher->error().type() != QDBusError::Failed && !QDBusConnection::sessionBus().interface()->isServiceRegistered(NAME)) {
             setState(Stopped);
+            if (watcher->error().type() != QDBusError::ServiceUnknown) {
+                m_problem = reply.errorMessage();
+                Q_EMIT statusChanged();
+            }
         } else {
             Q_EMIT failed(reply.errorMessage());
         }
     });
 }
 
+void Daemon::loadStatus()
+{
+    call(u"Status"_s, {}, [this](const QDBusMessage &reply) {
+        const auto status = qdbus_cast<QVariantMap>(reply.arguments().value(0));
+        m_android = status.value(u"android"_s).toString();
+        m_problem = status.value(u"problem"_s).toString();
+        Q_EMIT statusChanged();
+    });
+}
+
 void Daemon::loadSettings()
 {
+    call(u"Fixed"_s, {}, [this](const QDBusMessage &reply) {
+        m_fixed = reply.arguments().value(0).toStringList();
+        Q_EMIT settingsChanged();
+    });
     call(u"Settings"_s, {}, [this](const QDBusMessage &reply) {
         m_settings = qdbus_cast<QVariantMap>(reply.arguments().value(0));
         Q_EMIT settingsChanged();
@@ -100,6 +130,11 @@ void Daemon::loadApps()
         }
         Q_EMIT appsChanged();
     });
+}
+
+void Daemon::startAndroid()
+{
+    call(u"StartAndroid"_s, {});
 }
 
 void Daemon::set(const QString &key, const QVariant &value)

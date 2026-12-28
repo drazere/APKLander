@@ -36,6 +36,8 @@ qt_add_qml_module(apklander-settings
     qml/AppPage.qml
     qml/LookPage.qml
     qml/PrivacyPage.qml
+    qml/PerformancePage.qml
+    qml/FixedNote.qml
     qml/TimeZonePage.qml
     qml/AppIcon.qml
     qml/LiveSwitch.qml

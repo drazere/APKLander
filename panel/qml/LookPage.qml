@@ -41,7 +41,7 @@ FormCard.FormCardPage {
         FormCard.FormButtonDelegate {
             text: qsTr("Time zone")
             description: page.zone === "host" ? qsTr("Same as this computer") : page.zone
-            enabled: Daemon.state === Daemon.Running
+            enabled: Daemon.state === Daemon.Running && !Daemon.fixed.includes("appearance.timezone")
             onClicked: page.Kirigami.PageStack.push(Qt.createComponent("io.github.drazere.apklander", "TimeZonePage"))
         }
     }
@@ -53,5 +53,8 @@ FormCard.FormCardPage {
             description: qsTr("Adds a small robot, to tell them from Linux apps")
             key: "appearance.icon_badge"
         }
+    }
+    FixedNote {
+        keys: ["appearance.dark_mode", "appearance.text_size", "appearance.timezone", "appearance.icon_badge"]
     }
 }

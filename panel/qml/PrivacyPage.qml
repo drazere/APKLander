@@ -2,8 +2,6 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import QtQuick.Layouts
-import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
 import io.github.drazere.apklander
 
@@ -37,5 +35,8 @@ FormCard.FormCardPage {
     }
     FormCard.FormSectionText {
         text: qsTr("Apps still have to ask for the camera, microphone and location before they can use them.")
+    }
+    FixedNote {
+        keys: ["network.internet", "devices.camera", "devices.microphone", "devices.location"]
     }
 }

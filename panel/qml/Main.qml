@@ -45,6 +45,11 @@ Kirigami.ApplicationWindow {
                 text: qsTr("Privacy")
                 icon.name: "view-visible-symbolic"
                 page: "PrivacyPage"
+            },
+            Section {
+                text: qsTr("Performance")
+                icon.name: "speedometer-symbolic"
+                page: "PerformancePage"
             }
         ]
     }

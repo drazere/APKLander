@@ -13,7 +13,7 @@ FormCard.FormComboBoxDelegate {
     readonly property int known: choices.findIndex(choice => choice.value === value)
     readonly property int current: known >= 0 || value === undefined ? known : choices.length
 
-    enabled: Daemon.state === Daemon.Running
+    enabled: Daemon.state === Daemon.Running && !Daemon.fixed.includes(key)
     // The file can hold a value that isn't one of the usual choices.
     model: known >= 0 || value === undefined ? choices : choices.concat({ text: String(value), value })
     textRole: "text"

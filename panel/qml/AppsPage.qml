@@ -72,14 +72,28 @@ Kirigami.ScrollablePage {
             }
         }
 
+        Kirigami.LoadingPlaceholder {
+            anchors.centerIn: parent
+            visible: view.count === 0 && Daemon.android === "starting"
+            text: qsTr("Android is starting…")
+        }
         Kirigami.PlaceholderMessage {
+            id: message
             anchors.centerIn: parent
             width: parent.width - Kirigami.Units.gridUnit * 4
-            visible: view.count === 0 && Daemon.state !== Daemon.Connecting
-            readonly property bool stopped: Daemon.state === Daemon.Stopped
-            icon.name: stopped ? "dialog-warning-symbolic" : "search-symbolic"
-            text: stopped ? qsTr("APKLander isn't running") : qsTr("No apps found")
-            explanation: stopped ? qsTr("Start it with: apklander daemon") : ""
+            visible: view.count === 0 && Daemon.state !== Daemon.Connecting && Daemon.android !== "starting"
+            readonly property bool noDaemon: Daemon.state === Daemon.Stopped
+            readonly property bool noAndroid: Daemon.android === "stopped"
+            icon.name: noDaemon || noAndroid ? "dialog-warning-symbolic" : "search-symbolic"
+            text: noDaemon ? qsTr("APKLander isn't running") : noAndroid ? qsTr("Android isn't running") : qsTr("No apps found")
+            explanation: Daemon.problem
+            helpfulAction: Kirigami.Action {
+                enabled: message.noDaemon || message.noAndroid
+                text: qsTr("Start")
+                icon.name: "media-playback-start-symbolic"
+                // Asking the daemon for anything starts it.
+                onTriggered: message.noDaemon ? Daemon.load() : Daemon.startAndroid()
+            }
         }
     }
 }

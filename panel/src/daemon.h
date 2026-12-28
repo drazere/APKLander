@@ -3,6 +3,8 @@
 
 #include <QDBusPendingCall>
 #include <QObject>
+#include <QStringList>
+#include <QThread>
 #include <QVariantMap>
 #include <QWindow>
 #include <QtQmlIntegration>
@@ -19,8 +21,15 @@ class Daemon : public QObject
     Q_PROPERTY(State state READ state NOTIFY stateChanged)
     /// Values by name, for example "devices.camera".
     Q_PROPERTY(QVariantMap settings READ settings NOTIFY settingsChanged)
+    /// Names of settings that are part of this computer's configuration, so they can't be changed here.
+    Q_PROPERTY(QStringList fixed READ fixed NOTIFY settingsChanged)
     /// Installed apps by package name.
     Q_PROPERTY(QVariantMap apps READ apps NOTIFY appsChanged)
+    /// "stopped", "starting" or "running".
+    Q_PROPERTY(QString android READ android NOTIFY statusChanged)
+    /// What is wrong, for people, or empty.
+    Q_PROPERTY(QString problem READ problem NOTIFY statusChanged)
+    Q_PROPERTY(int cores READ cores CONSTANT)
 
 public:
     enum State { Connecting, Running, Stopped };
@@ -31,7 +40,14 @@ public:
     State state() const { return m_state; }
     QVariantMap settings() const { return m_settings; }
     QVariantMap apps() const { return m_apps; }
+    QStringList fixed() const { return m_fixed; }
+    QString android() const { return m_android; }
+    QString problem() const { return m_problem; }
+    static int cores() { return QThread::idealThreadCount(); }
 
+    /// Asks the daemon for everything. The desktop starts it for this if it isn't running.
+    Q_INVOKABLE void load();
+    Q_INVOKABLE void startAndroid();
     Q_INVOKABLE void set(const QString &key, const QVariant &value);
     /// The window is the one that was clicked, which allows the app to come to the front.
     Q_INVOKABLE void open(const QString &package, QWindow *window);
@@ -44,11 +60,13 @@ Q_SIGNALS:
     void stateChanged();
     void settingsChanged();
     void appsChanged();
+    void statusChanged();
     void failed(const QString &message);
 
 private Q_SLOTS:
     void loadSettings();
     void loadApps();
+    void loadStatus();
 
 private:
     using Handler = std::function<void(const QDBusMessage &)>;
@@ -58,5 +76,8 @@ private:
 
     State m_state = Connecting;
     QVariantMap m_settings;
+    QStringList m_fixed;
     QVariantMap m_apps;
+    QString m_android;
+    QString m_problem;
 };

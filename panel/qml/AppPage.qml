@@ -16,6 +16,7 @@ FormCard.FormCardPage {
     /// Keeps the name while the page closes after uninstalling.
     property string name: ""
     readonly property bool allOffline: Daemon.settings["network.internet"] === false
+    readonly property string internetKey: "apps." + packageName + ".internet"
 
     title: name
 
@@ -69,9 +70,9 @@ FormCard.FormCardPage {
         LiveSwitch {
             text: qsTr("Internet")
             description: page.allOffline ? qsTr("Off for all apps, see Privacy") : ""
-            enabled: page.app && !page.allOffline
+            enabled: page.app && !page.allOffline && !Daemon.fixed.includes(page.internetKey)
             current: page.app?.internet ?? false
-            onChangeRequested: on => Daemon.set("apps." + page.packageName + ".internet", on)
+            onChangeRequested: on => Daemon.set(page.internetKey, on)
         }
         FormCard.FormDelegateSeparator {}
         LiveSwitch {
@@ -80,6 +81,9 @@ FormCard.FormCardPage {
             current: page.app?.shown ?? false
             onChangeRequested: on => Daemon.showInMenu(page.packageName, on)
         }
+    }
+    FixedNote {
+        keys: [page.internetKey]
     }
 
     FormCard.FormCard {
