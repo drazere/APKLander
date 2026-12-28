@@ -8,7 +8,7 @@ use crate::{
     window::{Buffer, BufferId, KeyAction, Plane, TouchPhase, WindowId},
 };
 
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 /// A generous limit for one message. File descriptors don't count.
 pub const MAX_MESSAGE: usize = 4096;
@@ -188,6 +188,8 @@ pub enum FromBridge {
     App {
         system: bool,
         package: String,
+        /// Android's name for the kind of processor that the app is made for, or empty if it runs on any.
+        abi: String,
         label: String,
         icon: OwnedFd,
     },
@@ -291,8 +293,9 @@ impl FromBridge {
             7 => {
                 let system = data.u32()? != 0;
                 let package = data.text_with_length()?;
+                let abi = data.text_with_length()?;
                 let icon = fds.into_iter().next().ok_or("app without an icon")?;
-                Self::App { system, package, label: data.text(), icon }
+                Self::App { system, package, abi, label: data.text(), icon }
             }
             8 => Self::AppsListed,
             9 => {
@@ -434,12 +437,15 @@ mod tests {
     #[test]
     fn decodes_an_app() {
         let mut data = words(&[7, 1, 5]);
-        data.extend("a.b.cCafé".as_bytes());
-        let FromBridge::App { system, package, label, .. } = FromBridge::decode(&data, vec![fd()]).unwrap()
+        data.extend(b"a.b.c");
+        data.extend(words(&[3]));
+        data.extend("x86Café".as_bytes());
+        let FromBridge::App { system, package, abi, label, .. } =
+            FromBridge::decode(&data, vec![fd()]).unwrap()
         else {
             panic!("wrong message");
         };
-        assert_eq!((system, package.as_str(), label.as_str()), (true, "a.b.c", "Café"));
+        assert_eq!((system, &*package, &*abi, &*label), (true, "a.b.c", "x86", "Café"));
         assert!(FromBridge::decode(&data, vec![]).is_err());
         assert!(FromBridge::decode(&words(&[7, 0, 5]), vec![fd()]).is_err());
     }

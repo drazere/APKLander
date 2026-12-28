@@ -17,6 +17,15 @@ FormCard.FormCardPage {
     property string name: ""
     readonly property bool allOffline: Daemon.settings["network.internet"] === false
     readonly property string internetKey: "apps." + packageName + ".internet"
+    /// What kind of processor the app is made for, by Android's name for it.
+    readonly property var processors: ({
+        "x86_64": qsTr("x86, 64-bit. Runs directly on this computer"),
+        "x86": qsTr("x86, 32-bit. Runs directly on this computer"),
+        "arm64-v8a": qsTr("ARMv8, 64-bit. Runs through the ARM translator"),
+        "armeabi-v7a": qsTr("ARMv7, 32-bit. Runs through the ARM translator"),
+        "armeabi": qsTr("ARM, 32-bit. Runs through the ARM translator"),
+        "": qsTr("Any processor. Runs directly on this computer")
+    })
 
     title: name
 
@@ -84,6 +93,16 @@ FormCard.FormCardPage {
     }
     FixedNote {
         keys: [page.internetKey]
+    }
+
+    FormCard.FormCard {
+        Layout.topMargin: Kirigami.Units.gridUnit
+        visible: processor.description !== ""
+        FormCard.FormTextDelegate {
+            id: processor
+            text: qsTr("Made for")
+            description: page.processors[page.app?.abi] ?? page.app?.abi ?? ""
+        }
     }
 
     FormCard.FormCard {

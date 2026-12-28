@@ -39,6 +39,7 @@ type Apps = BTreeMap<String, Details>;
 struct Details {
     name: String,
     system: bool,
+    abi: String,
 }
 
 pub struct App {
@@ -47,6 +48,8 @@ pub struct App {
     pub icon: PathBuf,
     /// Came with Android.
     pub system: bool,
+    /// Android's name for the kind of processor it's made for, or empty if it runs on any.
+    pub abi: String,
     /// Is in the app menu.
     pub shown: bool,
 }
@@ -69,12 +72,19 @@ impl Launcher {
 
     /// Adds an app or updates it. Apps that are hidden from the menu get an entry too, because their windows need
     /// it for a name and icon.
-    pub fn add(&mut self, package: &str, label: &str, system: bool, icon: OwnedFd) -> Result<()> {
+    pub fn add(
+        &mut self,
+        package: &str,
+        label: &str,
+        system: bool,
+        abi: String,
+        icon: OwnedFd,
+    ) -> Result<()> {
         if !is_package_name(package) {
             return Err(format!("{package:?} isn't a valid package name").into());
         }
         // Even if something below fails, an older entry still works.
-        self.listed.insert(package.into(), Details { name: clean_name(label, package), system });
+        self.listed.insert(package.into(), Details { name: clean_name(label, package), system, abi });
         replace_if_changed(&self.icon(package), &read_icon(icon)?)?;
         self.write_entry(package, clean_name(label, package), system, self.choice(package, system))
     }
@@ -105,6 +115,7 @@ impl Launcher {
             name: details.name.clone(),
             icon: self.icon(package),
             system: details.system,
+            abi: details.abi.clone(),
             shown: self
                 .choice(package, details.system)
                 .unwrap_or(self.is_shown_by_default(package, details.system)),
@@ -116,7 +127,8 @@ impl Launcher {
     }
 
     pub fn show(&mut self, package: &str, shown: bool) -> Result<()> {
-        let Details { name, system } = self.apps.get(package).ok_or(format!("{package} isn't installed"))?;
+        let Details { name, system, .. } =
+            self.apps.get(package).ok_or(format!("{package} isn't installed"))?;
         // Choosing what it would be anyway makes it follow the setting again.
         let choice = Some(shown).filter(|shown| *shown != self.is_shown_by_default(package, *system));
         self.write_entry(package, name.clone(), *system, choice)
@@ -316,8 +328,8 @@ mod tests {
             apps: Apps::new(),
             listed: Apps::new(),
         };
-        launcher.add("org.one", "One", false, icon(&folder, PNG)).unwrap();
-        launcher.add("org.two", "Two", true, icon(&folder, PNG)).unwrap();
+        launcher.add("org.one", "One", false, String::new(), icon(&folder, PNG)).unwrap();
+        launcher.add("org.two", "Two", true, String::new(), icon(&folder, PNG)).unwrap();
         launcher.finish().unwrap();
         let (one, two) = (app_id("org.one") + ".desktop", app_id("org.two") + ".desktop");
         assert_eq!(files(&entries), ["firefox.desktop", &one, &two]);
@@ -338,14 +350,14 @@ mod tests {
         // The user's choice stays, while the rest is updated.
         launcher.show("org.two", true).unwrap();
         assert!(launcher.show("org.three", true).is_err());
-        launcher.add("org.two", "New name", true, icon(&folder, PNG)).unwrap();
+        launcher.add("org.two", "New name", true, String::new(), icon(&folder, PNG)).unwrap();
         assert!(!hidden(&two));
         assert!(fs::read_to_string(entries.join(&two)).unwrap().contains("\nName=New name\n"));
 
         launcher.listed.clear();
 
         // An icon that can't be used is an error, but the app is still installed.
-        assert!(launcher.add("org.one", "One", false, icon(&folder, b"<svg>")).is_err());
+        assert!(launcher.add("org.one", "One", false, String::new(), icon(&folder, b"<svg>")).is_err());
         launcher.finish().unwrap();
         assert_eq!(files(&entries), ["firefox.desktop", &one]);
         assert_eq!(files(&icons), ["org.one.png"]);

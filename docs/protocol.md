@@ -1,4 +1,4 @@
-# Bridge protocol, version 5
+# Bridge protocol, version 6
 
 How the daemon (Linux) and the bridge (Android) talk to each other.
 
@@ -40,7 +40,7 @@ How the daemon (Linux) and the bridge (Android) talk to each other.
 | 4 | Show buffer | `window: u32, buffer: u64` |
 | 5 | App closed | `window: u32` |
 | 6 | App failed to open, or can't be shown. The daemon closes the window | `window: u32, message: str` |
-| 7 | Installed app | `system: u32 (1 if it came with Android), length: u32, package: str of that length, label: str`. The icon is attached as a file descriptor of a PNG file |
+| 7 | Installed app | `system: u32 (1 if it came with Android)`, then package and ABI, each as `length: u32, str of that length`, then `label: str`. The ABI is Android's name for the kind of processor the app is made for, or empty if it runs on any. The icon is attached as a file descriptor of a PNG file |
 | 8 | All installed apps were sent | |
 | 9 | Finished a request | `request: u32, ok: u32, message: str`. The message says what went wrong. For 15, it's the number if nothing did |
 | 10 | What is in an app file | `request: u32, arm: u32 (1 if it needs the ARM translator), installed: u32 (0 no, 1 an older version, 2 this version, 3 a newer one)`, then package and version, each as `length: u32, str of that length`, then `label: str`. The icon is attached as in 7 |

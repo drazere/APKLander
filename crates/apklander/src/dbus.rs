@@ -238,7 +238,8 @@ impl Service {
         self.0.push(Command::StartAndroid);
     }
 
-    /// The installed apps that have an icon.
+    /// The installed apps that have an icon. "abi" is Android's name for the kind of processor an app is made for, like
+    /// "x86_64" or "arm64-v8a". It's empty if the app runs on any.
     async fn apps(&self) -> fdo::Result<Vec<Dictionary>> {
         let apps = self.ask(|reply| Command::Apps { reply }).await?;
         Ok(apps
@@ -249,6 +250,7 @@ impl Service {
                     ("name", app.name.into()),
                     ("icon", app.icon.to_string_lossy().into_owned().into()),
                     ("system", app.system.into()),
+                    ("abi", app.abi.into()),
                     ("shown", app.shown.into()),
                     ("open", is_open.into()),
                     ("internet", internet.into()),

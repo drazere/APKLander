@@ -40,8 +40,14 @@ import java.io.IOException
 import java.security.MessageDigest
 import org.xmlpull.v1.XmlPullParser
 
-/** [icon] is a PNG image. */
-internal class InstalledApp(val packageName: String, val label: String, val isSystem: Boolean, val icon: ByteArray)
+/** [icon] is a PNG image. [abi] is Android's name for the kind of processor, or empty if the app runs on any. */
+internal class InstalledApp(
+    val packageName: String,
+    val label: String,
+    val isSystem: Boolean,
+    val abi: String,
+    val icon: ByteArray,
+)
 
 /** [minimumVersion] is an API level. */
 internal class Manifest(val isPart: Boolean, val minimumVersion: Int)
@@ -118,7 +124,8 @@ internal class AndroidSystem {
             val icon = runCatching { draw(it.getIcon(DisplayMetrics.DENSITY_XXXHIGH)) }
                 .onFailure { error -> log("can't draw the icon of ${it.applicationInfo.packageName}: $error") }
                 .getOrElse { draw(context.packageManager.defaultActivityIcon) }
-            InstalledApp(it.applicationInfo.packageName, it.label.toString(), isSystem, icon)
+            val abi = ApplicationInfo::class.java.getField("primaryCpuAbi").get(it.applicationInfo) as String?
+            InstalledApp(it.applicationInfo.packageName, it.label.toString(), isSystem, abi.orEmpty(), icon)
         }
 
     /** An Android robot in the corner, to tell the app from a Linux app with the same name. */

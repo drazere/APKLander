@@ -6,7 +6,7 @@ import android.system.OsConstants
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-internal const val PROTOCOL_VERSION = 5
+internal const val PROTOCOL_VERSION = 6
 
 /** Sends messages to the daemon. See docs/protocol.md. Only used from the main thread. */
 internal class Connection(private val fd: Int) {
@@ -31,8 +31,12 @@ internal class Connection(private val fd: Int) {
     fun failed(window: Int, message: String) = send(6) { putInt(window).putText(message) }
 
     fun app(app: InstalledApp) = send(7, app.icon) {
-        val name = app.packageName.toByteArray()
-        putInt(if (app.isSystem) 1 else 0).putInt(name.size).put(name).putText(app.label)
+        putInt(if (app.isSystem) 1 else 0)
+        for (text in listOf(app.packageName, app.abi)) {
+            val bytes = text.toByteArray()
+            putInt(bytes.size).put(bytes)
+        }
+        putText(app.label)
     }
 
     fun appsListed() = send(8) {}

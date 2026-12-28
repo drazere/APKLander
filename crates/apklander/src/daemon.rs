@@ -800,8 +800,8 @@ impl Daemon {
                 self.send(&ToBridge::Close { window });
             }
             // Windows work without menu entries, so failing here isn't fatal.
-            FromBridge::App { system, package, label, icon } => {
-                if let Err(error) = self.launcher.add(&package, &label, system, icon) {
+            FromBridge::App { system, package, abi, label, icon } => {
+                if let Err(error) = self.launcher.add(&package, &label, system, abi, icon) {
                     eprintln!("apklander: can't add {package:?} to the app menu: {error}");
                 }
             }

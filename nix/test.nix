@@ -108,9 +108,13 @@ testers.runNixOSTest {
         machine.wait_until_succeeds(alice("apklander status") + " | grep -x 'Android is running'", timeout=300)
 
 
+    def ask_daemon(method):
+        call = "busctl --user -j call io.github.drazere.APKLander /io/github/drazere/APKLander io.github.drazere.APKLander"
+        return json.loads(machine.succeed(alice(f"{call} {method}")))["data"][0]
+
+
     def fixed_settings():
-        call = "busctl --user -j call io.github.drazere.APKLander /io/github/drazere/APKLander io.github.drazere.APKLander Fixed"
-        return sorted(json.loads(machine.succeed(alice(call)))["data"][0])
+        return sorted(ask_daemon("Fixed"))
 
 
     machine.wait_until_succeeds(alice("systemctl --user is-active graphical-session.target"), timeout=120)
@@ -178,6 +182,13 @@ testers.runNixOSTest {
         install("/etc/test-apps/parts.apks")
         runs("xapk", "native code for arm64, expansion: expansion works")
         runs("apks", "native code for x86")
+
+    with subtest("The kind of processor that apps are made for is known"):
+        machine.wait_until_succeeds(f"grep NoDisplay=false {entries}.{TEST_APP}.apks.desktop", timeout=30)
+        abis = {app["package"]["data"].removeprefix(f"{TEST_APP}."): app["abi"]["data"] for app in ask_daemon("Apps")}
+        found = {name: abis[name] for name in ["arm", "arm32", "xapk", "apks"]}
+        expected = {"arm": "arm64-v8a", "arm32": "armeabi-v7a", "xapk": "arm64-v8a", "apks": "x86_64"}
+        assert found == expected, found
 
     with subtest("App files open in the settings panel"):
         for file in ["arm.apk", "parts.xapk", "parts.apks"]:
