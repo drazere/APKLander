@@ -11,7 +11,7 @@ What works, on Wayland desktops with Waydroid 1.6:
 - Apps made only for ARM, once a translator is installed
 - Installing `.apk`, `.xapk`, `.apks` and `.apkm` files with a double click, from the panel or with a command
 - Apps from Google Play without a Google account, through Aurora Store, which the panel sets up. microG as well, for apps
-  that need Google's services
+  that need Google's services. Or Google's own Play Store and services instead
 - Android wakes up when an app opens
 - Installed apps are in the desktop's app menu, with their own icons and a small Android badge. The apps that came with
   Android can be there too
@@ -22,8 +22,7 @@ What works, on Wayland desktops with Waydroid 1.6:
 - A settings panel for all of that, which can also stop, reset and uninstall apps
 - Android starts at login, or when it's first needed
 
-What doesn't yet: notifications, the clipboard, keyboard layouts other than US, title bars on GNOME, and Google's own
-Play Store.
+What doesn't yet: notifications, the clipboard, keyboard layouts other than US, and title bars on GNOME.
 
 ## Installing apps
 
@@ -44,15 +43,28 @@ The panel's page **App stores** downloads and installs these, and so does `apkla
 |---|---|
 | `aurora-store` | [Aurora Store](https://auroraoss.com), an app store with the apps from Google Play. Choose "Anonymous" when it asks for an account |
 | `microg` | [microG](https://microg.org), a free replacement for the Google services that many apps need |
+| `google-play` | Google's own Play Store and services, in place of microG. Not free software |
 
-They come from F-Droid and microG's own server, and APKLander checks that they are signed by their makers. Good to know:
+Aurora Store and microG come from F-Droid and microG's own server, and APKLander checks that they are signed by their
+makers. For Google Play, Waydroid replaces Android with a version that has it, which is a download of about 1.2 GB.
+Your apps and their data stay, but close until it's done. microG is removed, because only one of the two can work.
+
+Google only lets you sign in to the Play Store after you have registered your Android with it once. The panel has a
+button for that, which copies the number that Google asks for and opens [its website](https://www.google.com/android/uncertified).
+In a terminal, `apklander google-id` prints the number. It can take some minutes until signing in works.
+
+The stores offer apps for PCs and for ARM processors. If an app has a version for PCs, you get that one, because it runs
+without the translator. Otherwise you get the one for ARM.
+
+Good to know:
 
 - Google doesn't support Aurora Store. It can stop working for a while when Google changes something, and some people
   report that accounts were blocked after using them with it.
 - For messages from an app's servers, open microG and turn on "Google device registration" and "Cloud Messaging". They
   only arrive while an Android app is open.
-- Apps that insist on a certified phone, such as many banking apps, won't work.
-- To update one of them, press **Update** in the panel or run `apklander add` again.
+- Apps that insist on a certified phone, such as many banking apps, won't work. That probably goes for all three.
+- To update Aurora Store or microG, press **Update** in the panel or run `apklander add` again. Google Play updates
+  itself.
 
 ## NixOS
 
@@ -85,6 +97,7 @@ Then turn it on. This also sets up Waydroid and downloads Android if that wasn't
     armTranslator = "libndk";   # null: no ARM apps. Needs allowUnfree, because it belongs to Google
     settingsPanel = true;
     downloadAndroid = true;     # false: run "sudo waydroid init" yourself
+    googlePlay = false;         # true: download Android with Google's Play Store. Only for the first download
 
     # Whatever is set here can't be changed in the panel. Everything else can.
     settings = {

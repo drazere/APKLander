@@ -218,6 +218,7 @@ if [ "$command" = install ]; then
   put 644 "$bridge/bridge.jar" framework/apklander-bridge.jar
   put 644 "$bridge/libbridge.so" lib64/libapklander-bridge.so
   put 644 "$bridge/apklander.rc" etc/init/apklander.rc
+  put 644 "$bridge/google-id.sh" etc/apklander/google-id.sh
   [ -z "$translator" ] || put_translator "$translator"
 fi
 finish_files

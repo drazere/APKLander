@@ -37,8 +37,8 @@ internal class Connection(private val fd: Int) {
 
     fun appsListed() = send(8) {}
 
-    fun done(request: Int, error: String?) = send(9) {
-        putInt(request).putInt(if (error == null) 1 else 0).putText(error.orEmpty())
+    fun done(request: Int, error: String?, answer: String = "") = send(9) {
+        putInt(request).putInt(if (error == null) 1 else 0).putText(error ?: answer)
     }
 
     fun described(request: Int, file: AppFile) = send(10, file.icon) {

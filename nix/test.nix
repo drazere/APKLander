@@ -203,6 +203,11 @@ testers.runNixOSTest {
             assert f"Can't reach {host}. Check the internet connection" in output, output
             machine.succeed(alice(f"apklander remove {name}"))
         assert "there is no" in machine.fail(alice("apklander add something") + " 2>&1")
+        # Google Play would replace Android, which isn't possible with images that came with the computer.
+        output = machine.fail(alice("apklander add google-play") + " 2>&1")
+        assert "Android comes from /etc/waydroid-extra/images" in output, output
+        machine.succeed(alice("apklander remove google-play"), alice("apklander status") + " | grep running")
+        assert "isn't running with Google Play" in machine.fail(alice("apklander google-id") + " 2>&1")
 
     with subtest("The apps that came with Android can be in the menu"):
         calculator = f"{entries}.com.android.calculator2.desktop"

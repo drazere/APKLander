@@ -4,6 +4,7 @@
 #include <KWaylandExtras>
 #include <KWindowSystem>
 #include <kwindowsystem_version.h>
+#include <QClipboard>
 #include <QDBusArgument>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
@@ -13,6 +14,7 @@
 #include <QDBusVariant>
 #include <QFileInfo>
 #include <QFuture>
+#include <QGuiApplication>
 #include <QUrl>
 #include <limits>
 
@@ -175,6 +177,11 @@ void Daemon::loadExtras()
 {
     call(u"Extras"_s, {}, [this](const QDBusMessage &reply) {
         m_extras = qdbus_cast<QVariantMap>(reply.arguments().value(0));
+        // Another Android would have another number.
+        if (m_extras[u"google-play"_s] == u"missing"_s && !m_googleId.isEmpty()) {
+            m_googleId.clear();
+            Q_EMIT googleIdChanged();
+        }
         Q_EMIT extrasChanged();
     });
 }
@@ -195,7 +202,23 @@ void Daemon::add(const QString &extra)
 
 void Daemon::remove(const QString &extra)
 {
+    setProgress(extra, 0);
     ask(u"Remove"_s, {extra}, this, [](const QDBusMessage &) {}, [this](const QString &error) { Q_EMIT failed(error); });
+}
+
+void Daemon::askGoogleId()
+{
+    const auto onReply = [this](const QDBusMessage &reply) {
+        m_googleId = reply.arguments().value(0).toString();
+        Q_EMIT googleIdChanged();
+    };
+    // Android doesn't have one at first, so this isn't a problem to show.
+    ask(u"GoogleId"_s, {}, this, onReply, [](const QString &) {});
+}
+
+void Daemon::copy(const QString &text)
+{
+    QGuiApplication::clipboard()->setText(text);
 }
 
 void Daemon::startAndroid()

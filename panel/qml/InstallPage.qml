@@ -144,7 +144,7 @@ Kirigami.ScrollablePage {
         parent: page
         anchors.centerIn: parent
         visible: file.state === AppFile.Reading && !page.hasContent
-        text: Daemon.android === "starting" ? qsTr("Android is starting…") : qsTr("Reading the file…")
+        text: Daemon.android === "starting" ? qsTr("Android is starting…") : Daemon.android === "downloading" ? qsTr("Android is being downloaded…") : qsTr("Reading the file…")
     }
     Kirigami.PlaceholderMessage {
         parent: page

@@ -12,7 +12,7 @@ use std::{
 };
 
 use zbus::{
-    blocking::{Connection, Proxy},
+    blocking::{Connection, MessageIterator, Proxy, fdo::DBusProxy},
     proxy::MethodFlags,
     zvariant::DynamicDeserialize,
 };
@@ -21,6 +21,10 @@ use crate::{Result, dbus::Reply};
 
 /// Where `apklander-setup` puts the file that starts the bridge inside Android.
 const BRIDGE_SERVICE: &str = "/var/lib/waydroid/overlay/system/etc/init/apklander.rc";
+
+/// The name of Waydroid's service on the system bus, and the part of it that downloads Android.
+const SERVICE: &str = "id.waydro.Container";
+const INITIALIZER: &str = "/Initializer";
 
 /// The kernel's group for everything in Android.
 const GROUP: &str = "/sys/fs/cgroup/lxc.payload.waydroid";
@@ -116,7 +120,7 @@ pub fn is_frozen() -> Result<bool> {
 
 fn container() -> zbus::Result<Proxy<'static>> {
     let bus = Connection::system()?;
-    Proxy::new(&bus, "id.waydro.Container", "/ContainerManager", "id.waydro.ContainerManager")
+    Proxy::new(&bus, SERVICE, "/ContainerManager", "id.waydro.ContainerManager")
 }
 
 /// Calls a method without starting Waydroid's service.
@@ -127,6 +131,94 @@ fn call<T: for<'a> DynamicDeserialize<'a>>(container: &Proxy, method: &str) -> z
 
 fn is_not_downloaded(error: &zbus::Error) -> bool {
     matches!(error, zbus::Error::MethodError(_, Some(message), _) if message.contains("is not initialized"))
+}
+
+/// Where distributions put images of their own. Waydroid doesn't replace those.
+const FIXED_IMAGES: [&str; 2] = ["/etc/waydroid-extra/images", "/usr/share/waydroid-extra/images"];
+
+/// Room for the download, which is deleted afterwards, and for the new image being larger.
+const SPACE_NEEDED: u64 = 3_000_000_000;
+
+/// Whether Android could be replaced with another version.
+pub fn check_replaceable() -> Result<()> {
+    if let Some(folder) = FIXED_IMAGES.iter().find(|folder| Path::new(folder).exists()) {
+        return Err(format!("Android comes from {folder} on this computer, so it can't be replaced").into());
+    }
+    let disk = rustix::fs::statvfs("/var/lib/waydroid")?;
+    if disk.f_bavail * disk.f_frsize < SPACE_NEEDED {
+        return Err("This needs 3 GB of free space on the disk with /var/lib/waydroid".into());
+    }
+    Ok(())
+}
+
+/// Replaces Android with the version that has Google's apps, or with the one that doesn't. Apps and data stay. This
+/// stops Android, and nobody may start it before this has ended, which can take many minutes. Waydroid's service does
+/// the work and has the rights for it.
+pub fn replace_android(google: bool, on_progress: impl Fn(u32)) -> Result<()> {
+    let container = container()?;
+    container.call::<_, _, ()>("Stop", &true).map_err(|error| format!("can't stop Android: {error}"))?;
+
+    // Everything the service says from now on, in order.
+    let bus = Connection::system()?;
+    let messages = MessageIterator::from(&bus);
+    let rules = DBusProxy::new(&bus)?;
+    rules.add_match_rule(
+        format!("type='signal',sender='{SERVICE}',path='{INITIALIZER}'").as_str().try_into()?,
+    )?;
+    rules.add_match_rule(
+        format!("type='signal',member='NameOwnerChanged',arg0='{SERVICE}'").as_str().try_into()?,
+    )?;
+    let channel = |name| format!("https://ota.waydro.id/{name}");
+    let wanted = HashMap::from([
+        ("system_channel", channel("system")),
+        ("vendor_channel", channel("vendor")),
+        ("system_type", if google { "GAPPS" } else { "VANILLA" }.into()),
+    ]);
+    // With Waydroid's own servers, this doesn't need a password.
+    Proxy::new(&bus, SERVICE, INITIALIZER, "id.waydro.Initializer")?.call::<_, _, ()>("Init", &wanted)?;
+
+    let mut last_line = String::new();
+    let mut total = None;
+    for message in messages {
+        let message = message?;
+        let header = message.header();
+        match header.member().map(|member| member.as_str()) {
+            Some("ProgressChanged") => {
+                let text: String = message.body().deserialize()?;
+                let progress = downloaded(&text);
+                if let Some((done, size)) = progress
+                    && *total.get_or_insert(size) == size
+                {
+                    on_progress((done * 100.0 / size).clamp(0.0, 100.0) as u32);
+                } else if let Some(line) = text.trim().lines().last() {
+                    // It checks and unpacks the file, and then does the same with a second one that is much smaller.
+                    if total.is_some() {
+                        on_progress(100);
+                    }
+                    if progress.is_none() {
+                        last_line = line.to_owned();
+                    }
+                }
+            }
+            Some("Finished") => return Ok(()),
+            Some("Interrupted") => {
+                eprintln!("apklander: Waydroid couldn't replace Android: {last_line}");
+                return Err(
+                    "The download was interrupted. Check the internet connection and try again".into()
+                );
+            }
+            Some("NameOwnerChanged") => return Err("Waydroid's service has stopped. Try again".into()),
+            _ => {}
+        }
+    }
+    Err("lost the connection to Waydroid's service".into())
+}
+
+/// Reads a line like "[Downloading] 12.3 MB/1191.4 MB    2.1 MB/s(approx.)".
+fn downloaded(text: &str) -> Option<(f64, f64)> {
+    let (done, rest) = text.trim().strip_prefix("[Downloading]")?.split_once("MB/")?;
+    let (size, _) = rest.split_once("MB")?;
+    Some((done.trim().parse().ok()?, size.trim().parse().ok().filter(|size| *size > 0.0)?))
 }
 
 /// What Android does with the CPU right now.
@@ -229,6 +321,14 @@ fn count(list: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_download_progress() {
+        let line = "\r[Downloading]  297.75 MB/1191.0 MB    12.31 MB/s(approx.) ";
+        assert_eq!(downloaded(line), Some((297.75, 1191.0)));
+        assert_eq!(downloaded("[12:00:00] Validating system image\n"), None);
+        assert_eq!(downloaded("[Downloading] 0.0 MB/0.0 MB"), None);
+    }
 
     #[test]
     fn counts_cores() {

@@ -64,6 +64,13 @@ pub enum Command {
     Extras {
         reply: Reply<Vec<(Extra, &'static str)>>,
     },
+    GoogleId {
+        reply: Reply<String>,
+    },
+    /// How much of another version of Android has arrived, in percent.
+    ReplaceProgress(u32),
+    /// Android was replaced, or not.
+    Replaced(std::result::Result<(), String>),
     StartAndroid,
     Status {
         reply: Reply<Status>,
@@ -84,7 +91,7 @@ pub enum Work {
     Extra { extra: Extra, add: bool, reply: Reply<()> },
 }
 
-/// Whether Android is "stopped", "starting" or "running", and what went wrong if it should be running.
+/// Whether Android is "stopped", "starting", "downloading" or "running", and what went wrong if it should be running.
 pub type Status = (&'static str, String);
 
 /// An app file and its icon, which is a PNG image.
@@ -219,7 +226,8 @@ impl Service {
         self.ask(|reply| Command::Fixed { reply }).await
     }
 
-    /// "android" is "stopped", "starting" or "running". "problem" is a text for people, or empty.
+    /// "android" is "stopped", "starting", "running", or "downloading" while it's being replaced with another version.
+    /// "problem" is a text for people, or empty.
     async fn status(&self) -> fdo::Result<Dictionary> {
         let (android, problem) = self.ask(|reply| Command::Status { reply }).await?;
         Ok(HashMap::from([("android", android.into()), ("problem", problem.into())]))
@@ -262,9 +270,9 @@ impl Service {
         self.ask(|reply| Command::Work(Work::File { file, install: true, reply })).await.map(describe)
     }
 
-    /// Apps that APKLander can download by itself, and whether each is "missing", "adding" or "installed". Without
+    /// What APKLander can download by itself, and whether each is "missing", "adding", "installed" or "removing". Without
     /// Android running, it can be "unknown" as well. "aurora-store" is an app store with the apps from Google Play,
-    /// and "microg" a free replacement for Google's services.
+    /// "microg" a free replacement for Google's services, and "google-play" a version of Android with Google's own apps.
     async fn extras(&self) -> fdo::Result<Dictionary> {
         let extras = self.ask(|reply| Command::Extras { reply }).await?;
         Ok(extras.into_iter().map(|(extra, state)| (extra.name(), state.into())).collect())
@@ -280,6 +288,12 @@ impl Service {
     async fn remove(&self, name: String) -> fdo::Result<()> {
         let extra = extra(&name)?;
         self.ask(|reply| Command::Work(Work::Extra { extra, add: false, reply })).await
+    }
+
+    /// The number that Google knows this Android by. People have to register it before Google Play lets them sign in.
+    /// Android only gets one some time after "google-play" was added, and this fails until then.
+    async fn google_id(&self) -> fdo::Result<String> {
+        self.ask(|reply| Command::GoogleId { reply }).await
     }
 
     /// What Android does with the CPU: "allowed" is the number of cores it may use, "used" the computing time in
@@ -383,6 +397,12 @@ pub fn install(path: &str) -> Result<(String, String)> {
 /// Asks the daemon to download and install one of the extras, or to remove it.
 pub fn change_extra(name: &str, add: bool) -> Result<()> {
     ask(if add { "Add" } else { "Remove" }, &name).map(drop)
+}
+
+/// Prints the number that people have to register with Google.
+pub fn google_id() -> Result<()> {
+    println!("{}", ask("GoogleId", &())?.body().deserialize::<String>()?);
+    Ok(())
 }
 
 /// Calls a method of the daemon. The desktop starts the daemon for this if it's installed.

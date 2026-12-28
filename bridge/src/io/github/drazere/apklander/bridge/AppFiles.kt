@@ -52,7 +52,14 @@ internal class AppFiles(private val system: AndroidSystem) {
 
     /** Downloads and installs the newest version, if there is one. Returns what went wrong, or null. Can take minutes. */
     fun add(extra: Extra, onProgress: (Int) -> Unit): String? = withFolder { folder ->
-        if (extra == Extra.MICROG && system.google() == Google.PLAY) throw BadFile(HAS_PLAY)
+        if (extra == Extra.MICROG) {
+            when (system.google()) {
+                Google.PLAY -> throw BadFile(HAS_PLAY)
+                // Google's own services may have left something behind that would be in the way.
+                Google.NONE -> remove(extra)
+                Google.MICROG -> {}
+            }
+        }
         val files = download(extra.apps.toList(), folder, system::version, onProgress)
         files.entries.firstNotNullOfOrNull { (app, file) ->
             if (system.certificates(file) != setOf(app.certificate)) {
@@ -78,9 +85,19 @@ internal class AppFiles(private val system: AndroidSystem) {
         for (command in commands) run(*command.toTypedArray())?.let { log("${command.joinToString(" ")}: $it") }
     }
 
-    fun remove(extra: Extra): String? = extra.apps.reversed()
-        .filter { system.version(it.packageName) != null }
-        .firstNotNullOfOrNull { run("cmd", "package", "uninstall", it.packageName) }
+    fun remove(extra: Extra): String? {
+        // Android is about to be replaced. Newer versions that Google's apps have downloaded would stay behind.
+        if (extra == Extra.GOOGLE_PLAY) {
+            return system.updatedGoogleApps().firstNotNullOfOrNull {
+                // Its exit code says that it failed even if it didn't.
+                val output = Command("pm", "uninstall-system-updates", it).finish().output
+                if ("Success" in output) null else output.ifEmpty { "Android can't reset $it" }
+            }
+        }
+        return extra.apps.reversed()
+            .filter { system.version(it.packageName) != null }
+            .firstNotNullOfOrNull { run("cmd", "package", "uninstall", it.packageName) }
+    }
 
     /** Gives [action] an empty folder, and turns what goes wrong into something for people. */
     private fun withFolder(action: (File) -> String?): String? {

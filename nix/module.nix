@@ -86,6 +86,15 @@ in
       '';
     };
 
+    googlePlay = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        Whether to download the version of Android with Google's own Play Store and services. This only matters for the
+        first download. Later, the settings panel changes it on its page "App stores".
+      '';
+    };
+
     settings = mkOption {
       default = { };
       description = ''
@@ -183,7 +192,7 @@ in
         unitConfig.ConditionPathExists = "!/var/lib/waydroid/waydroid_base.prop";
         path = [ waydroid ];
         script = ''
-          waydroid init
+          waydroid init ${lib.optionalString cfg.googlePlay "-s GAPPS"}
           ${install}
         '';
         serviceConfig = {

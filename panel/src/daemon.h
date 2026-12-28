@@ -26,7 +26,7 @@ class Daemon : public QObject
     Q_PROPERTY(QStringList fixed READ fixed NOTIFY settingsChanged)
     /// Installed apps by package name.
     Q_PROPERTY(QVariantMap apps READ apps NOTIFY appsChanged)
-    /// "stopped", "starting" or "running".
+    /// "stopped", "starting", "downloading" or "running".
     Q_PROPERTY(QString android READ android NOTIFY statusChanged)
     /// What is wrong, for people, or empty.
     Q_PROPERTY(QString problem READ problem NOTIFY statusChanged)
@@ -34,10 +34,12 @@ class Daemon : public QObject
     /// What Android does with the CPU, as of the last measureCpu(): "allowed" and "busy" are numbers of cores, and
     /// "asleep" is true if it's frozen. Empty if it isn't running. "busy" is missing until the second measurement.
     Q_PROPERTY(QVariantMap cpu READ cpu NOTIFY cpuChanged)
-    /// What APKLander can download by itself, like "aurora-store", and whether it's "missing", "adding", "installed" or
-    /// "unknown".
+    /// What APKLander can download by itself, like "aurora-store", and whether it's "missing", "adding", "installed",
+    /// "removing" or "unknown".
     Q_PROPERTY(QVariantMap extras READ extras NOTIFY extrasChanged)
-    /// How much of those that are being added has arrived, from 0 to 1.
+    /// The number that Google knows this Android by, or empty.
+    Q_PROPERTY(QString googleId READ googleId NOTIFY googleIdChanged)
+    /// How much of the downloads for them has arrived, from 0 to 1.
     Q_PROPERTY(QVariantMap progress READ progress NOTIFY progressChanged)
 
 public:
@@ -58,6 +60,7 @@ public:
     static int cores() { return QThread::idealThreadCount(); }
     QVariantMap cpu() const { return m_cpu; }
     QVariantMap extras() const { return m_extras; }
+    QString googleId() const { return m_googleId; }
     QVariantMap progress() const { return m_progress; }
 
     using Handler = std::function<void(const QDBusMessage &)>;
@@ -81,6 +84,9 @@ public:
     /// Downloads and installs one of the extras, or its update.
     Q_INVOKABLE void add(const QString &extra);
     Q_INVOKABLE void remove(const QString &extra);
+    /// Sets `googleId` if Android has one.
+    Q_INVOKABLE void askGoogleId();
+    Q_INVOKABLE void copy(const QString &text);
 
 Q_SIGNALS:
     void stateChanged();
@@ -89,6 +95,7 @@ Q_SIGNALS:
     void statusChanged();
     void cpuChanged();
     void extrasChanged();
+    void googleIdChanged();
     void progressChanged();
     /// The newest version of an extra is installed now.
     void added(const QString &extra);
@@ -112,6 +119,7 @@ private:
     QString m_android;
     QString m_problem;
     QVariantMap m_extras;
+    QString m_googleId;
     QVariantMap m_progress;
     QVariantMap m_cpu;
     /// Computing time that Android had used at the last measurement, in microseconds, and when that was.

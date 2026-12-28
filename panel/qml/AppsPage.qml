@@ -90,14 +90,15 @@ Kirigami.ScrollablePage {
 
         Kirigami.LoadingPlaceholder {
             anchors.centerIn: parent
-            visible: view.count === 0 && Daemon.android === "starting"
-            text: qsTr("Android is starting…")
+            visible: view.count === 0 && message.isWaiting
+            text: Daemon.android === "downloading" ? qsTr("Android is being downloaded…") : qsTr("Android is starting…")
         }
         Kirigami.PlaceholderMessage {
             id: message
             anchors.centerIn: parent
             width: parent.width - Kirigami.Units.gridUnit * 4
-            visible: view.count === 0 && Daemon.state !== Daemon.Connecting && Daemon.android !== "starting"
+            visible: view.count === 0 && Daemon.state !== Daemon.Connecting && !isWaiting
+            readonly property bool isWaiting: Daemon.android === "starting" || Daemon.android === "downloading"
             readonly property bool noDaemon: Daemon.state === Daemon.Stopped
             readonly property bool noAndroid: Daemon.android === "stopped"
             icon.name: noDaemon || noAndroid ? "dialog-warning-symbolic" : "search-symbolic"

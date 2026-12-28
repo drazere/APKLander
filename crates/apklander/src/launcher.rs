@@ -13,6 +13,7 @@ use std::{
 
 use crate::{Result, files::replace_if_changed, waydroid::data_home};
 
+const PLAY_STORE: &str = "com.android.vending";
 const MAX_ICON: u64 = 1024 * 1024;
 const MAX_LABEL: usize = 100;
 
@@ -104,7 +105,9 @@ impl Launcher {
             name: details.name.clone(),
             icon: self.icon(package),
             system: details.system,
-            shown: self.choice(package, details.system).unwrap_or(self.is_shown_by_default(details.system)),
+            shown: self
+                .choice(package, details.system)
+                .unwrap_or(self.is_shown_by_default(package, details.system)),
         })
     }
 
@@ -115,18 +118,19 @@ impl Launcher {
     pub fn show(&mut self, package: &str, shown: bool) -> Result<()> {
         let Details { name, system } = self.apps.get(package).ok_or(format!("{package} isn't installed"))?;
         // Choosing what it would be anyway makes it follow the setting again.
-        let choice = Some(shown).filter(|shown| *shown != self.is_shown_by_default(*system));
+        let choice = Some(shown).filter(|shown| *shown != self.is_shown_by_default(package, *system));
         self.write_entry(package, name.clone(), *system, choice)
     }
 
     fn write_entry(&self, package: &str, name: String, system: bool, choice: Option<bool>) -> Result<()> {
-        let shown = choice.unwrap_or(self.is_shown_by_default(system));
+        let shown = choice.unwrap_or(self.is_shown_by_default(package, system));
         let entry = entry(package, &name, !shown, choice.is_some(), &self.icon(package), &self.program);
         Ok(replace_if_changed(&self.entry(package), entry.as_bytes())?)
     }
 
-    fn is_shown_by_default(&self, system: bool) -> bool {
-        !system || self.system_shown
+    /// Google Play comes with Android as well, but only because somebody wanted it.
+    fn is_shown_by_default(&self, package: &str, system: bool) -> bool {
+        !system || self.system_shown || package == PLAY_STORE
     }
 
     /// Whether the user wants to see this app in the menu. `None` if they haven't chosen.

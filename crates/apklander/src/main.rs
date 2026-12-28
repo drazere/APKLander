@@ -33,7 +33,10 @@ Usage:
   apklander add NAME      Download and install one of these, or update it:
                           aurora-store  App store with the apps from Google Play
                           microg        Free replacement for Google's services
+                          google-play   Android with Google's own Play Store and services
   apklander remove NAME   Remove it again, with everything it has saved
+  apklander google-id     Print the number to register at https://www.google.com/android/uncertified,
+                          so that Google Play lets you sign in
   apklander config        List all settings
   apklander config KEY [VALUE]
                           Show or change a setting, for example:
@@ -54,6 +57,7 @@ fn main() -> ExitCode {
         ["install", files @ ..] if !files.is_empty() => files.iter().try_for_each(|file| install(file)),
         ["add", name] => dbus::change_extra(name, true),
         ["remove", name] => dbus::change_extra(name, false),
+        ["google-id"] => dbus::google_id(),
         ["config"] => list_settings(),
         ["config", key] => Config::load().and_then(|config| {
             println!("{}", config.get(key)?);

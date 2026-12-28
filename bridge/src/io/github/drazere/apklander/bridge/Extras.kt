@@ -40,8 +40,11 @@ internal enum class Extra(vararg val apps: ExtraApp) {
             ),
             operations = listOf("SYSTEM_ALERT_WINDOW"),
         ),
-        ExtraApp("com.android.vending", MICROG_INDEX, MICROG_FILES, MICROG_CERTIFICATE, listOf("POST_NOTIFICATIONS")),
+        ExtraApp(PLAY_STORE, MICROG_INDEX, MICROG_FILES, MICROG_CERTIFICATE, listOf("POST_NOTIFICATIONS")),
     ),
+
+    /** Comes with another version of Android, which the daemon takes care of. */
+    GOOGLE_PLAY,
 }
 
 /**
@@ -61,6 +64,7 @@ internal class ExtraApp(
 internal enum class Google { NONE, MICROG, PLAY }
 
 internal const val GOOGLE_SERVICES = "com.google.android.gms"
+internal const val PLAY_STORE = "com.android.vending"
 private const val MICROG_INDEX = "https://microg.org/fdroid/repo/index-v1.json"
 private const val MICROG_FILES = "https://microg.org/fdroid/repo"
 private const val MICROG_CERTIFICATE = "9bd06727e62796c0130eb6dab39b73157451582cbd138e86c468acc395d14165"

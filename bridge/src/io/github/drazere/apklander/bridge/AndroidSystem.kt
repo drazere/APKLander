@@ -36,6 +36,7 @@ import android.view.KeyEvent
 import android.view.Surface
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import org.xmlpull.v1.XmlPullParser
 
@@ -201,11 +202,35 @@ internal class AndroidSystem {
 
     fun google(): Google = try {
         val flags = ApplicationInfoFlags.of(PackageManager.GET_META_DATA.toLong())
-        val details = context.packageManager.getApplicationInfo(GOOGLE_SERVICES, flags).metaData
-        // This is how microG tells Android whose signature to show to apps.
-        if (details?.containsKey("fake-signature") == true) Google.MICROG else Google.PLAY
+        val services = context.packageManager.getApplicationInfo(GOOGLE_SERVICES, flags)
+        when {
+            // This is how microG tells Android whose signature to show to apps.
+            services.metaData?.containsKey("fake-signature") == true -> Google.MICROG
+            services.flags and ApplicationInfo.FLAG_SYSTEM != 0 -> Google.PLAY
+            // A leftover from when Android came with Google Play. It doesn't work without the rest.
+            else -> Google.NONE
+        }
     } catch (_: NameNotFoundException) {
         Google.NONE
+    }
+
+    /** The apps of Google Play that have replaced themselves with a newer version. */
+    fun updatedGoogleApps(): List<String> =
+        context.packageManager.getInstalledApplications(ApplicationInfoFlags.of(0))
+            .filter { it.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP != 0 }
+            .map { it.packageName }
+            .filter { it == PLAY_STORE || it.startsWith("com.google.") }
+
+    /** The number that Google knows this Android by, or null if it doesn't have one yet. See google-id.sh. */
+    fun googleId(): String? {
+        run("setprop", GOOGLE_ID_PROPERTY, "wanted")?.let { throw IOException(it) }
+        repeat(50) {
+            Thread.sleep(100)
+            if (Command("getprop", GOOGLE_ID_PROPERTY).finish().output.trim() == "read") {
+                return File(GOOGLE_ID_FILE).readText().trim().takeIf { id -> (id.toULongOrNull() ?: 0uL) != 0uL }
+            }
+        }
+        throw IOException("Android's init didn't answer")
     }
 
     /** What an APK says about itself, for when Android can't read it. Null if this can't either. */
@@ -325,3 +350,6 @@ internal class AndroidSystem {
             (1 shl 12) // ALWAYS_UNLOCKED
     }
 }
+
+private const val GOOGLE_ID_PROPERTY = "apklander.google_id"
+private const val GOOGLE_ID_FILE = "/data/local/apklander/google-id"

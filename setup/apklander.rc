@@ -7,7 +7,18 @@ service apklander-bridge /system/bin/app_process / io.github.drazere.apklander.b
     group shell input log sdcard_rw sdcard_r ext_data_rw ext_obb_rw inet net_bw_stats readproc
     disabled
 
+service apklander-google-id /system/bin/sh /system/etc/apklander/google-id.sh
+    user root
+    group shell
+    oneshot
+    disabled
+
+on property:apklander.google_id=wanted
+    start apklander-google-id
+
 on post-fs-data
+    # Only root can write here, and only the bridge can read it.
+    mkdir /data/local/apklander 0750 root shell
     mkdir /data/local/tmp/apklander 0755 shell shell
     # ARM apps read these instead of /proc/cpuinfo. The bridge changes them when the number of cores is limited.
     copy /system/etc/apklander/cpuinfo.arm.txt /data/local/tmp/apklander/cpuinfo.arm.txt

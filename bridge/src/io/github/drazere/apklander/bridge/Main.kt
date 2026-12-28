@@ -159,6 +159,14 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
                     error
                 }
             }
+            15 -> return worker.execute {
+                var number: String? = null
+                val error = attempt {
+                    number = system.googleId()
+                    if (number == null) "Android hasn't got a number from Google yet. Try again in a few minutes" else null
+                }
+                handler.post { if (this.connection === connection) connection.done(id, error, number.orEmpty()) }
+            }
         }
         val window = windows[id] ?: return // Closed while the message was on its way.
         with(message) {

@@ -111,6 +111,7 @@ FormCard.FormCardPage {
         required property string actionIcon
         signal confirmed
         parent: page.Controls.Overlay.overlay
+        maximumWidth: Kirigami.Units.gridUnit * 24
         standardButtons: Kirigami.Dialog.Cancel
         customFooterActions: Kirigami.Action {
             text: dialog.action

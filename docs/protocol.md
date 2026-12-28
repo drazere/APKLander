@@ -27,7 +27,8 @@ How the daemon (Linux) and the bridge (Android) talk to each other.
 | 11 | Change a setting | `request: u32, length: u32, name: str of that length, value: str` |
 | 12 | Do something with an app | `request: u32, action: u32 (0 stop, 1 clear data, 2 uninstall), package: str` |
 | 13 | Read an app file | `request: u32, install: u32 (1 to install it as well)`. The open file is attached as a file descriptor |
-| 14 | Add or remove an extra | `request: u32, extra: u32 (0 Aurora Store, 1 microG), add: u32 (0 to uninstall it)` |
+| 14 | Add or remove an extra | `request: u32, extra: u32 (0 Aurora Store, 1 microG, 2 Google Play), add: u32 (0 to uninstall it)`. Google Play is part of another version of Android, so the bridge only gets the request to remove it, and then removes the updates of Google's apps |
+| 15 | Ask for the number that Google knows this Android by | `request: u32` |
 
 ## Bridge to daemon
 
@@ -41,7 +42,7 @@ How the daemon (Linux) and the bridge (Android) talk to each other.
 | 6 | App failed to open, or can't be shown. The daemon closes the window | `window: u32, message: str` |
 | 7 | Installed app | `system: u32 (1 if it came with Android), length: u32, package: str of that length, label: str`. The icon is attached as a file descriptor of a PNG file |
 | 8 | All installed apps were sent | |
-| 9 | Finished a request | `request: u32, ok: u32, message: str`. The message says what went wrong |
+| 9 | Finished a request | `request: u32, ok: u32, message: str`. The message says what went wrong. For 15, it's the number if nothing did |
 | 10 | What is in an app file | `request: u32, arm: u32 (1 if it needs the ARM translator), installed: u32 (0 no, 1 an older version, 2 this version, 3 a newer one)`, then package and version, each as `length: u32, str of that length`, then `label: str`. The icon is attached as in 7 |
 | 11 | Progress of an installation | `request: u32, percent: u32`, of copying the app to Android, or of downloading an extra |
 | 12 | Google's services | `kind: u32 (0 none, 1 microG, 2 Google's own)`. Sent before 8 |

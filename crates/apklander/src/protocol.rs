@@ -31,20 +31,23 @@ pub enum AppAction {
     Uninstall,
 }
 
-/// Apps that the bridge can download by itself, because they open the way to others.
+/// What APKLander can download by itself, because it opens the way to other apps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Extra {
     AuroraStore,
     MicroG,
+    /// Not an app, but another version of Android. The daemon takes care of it, and the bridge only helps to remove it.
+    GooglePlay,
 }
 
 impl Extra {
-    pub const ALL: [Self; 2] = [Self::AuroraStore, Self::MicroG];
+    pub const ALL: [Self; 3] = [Self::AuroraStore, Self::MicroG, Self::GooglePlay];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::AuroraStore => "aurora-store",
             Self::MicroG => "microg",
+            Self::GooglePlay => "google-play",
         }
     }
 
@@ -132,6 +135,9 @@ pub enum ToBridge<'a> {
         extra: Extra,
         add: bool,
     },
+    GoogleId {
+        request: RequestId,
+    },
 }
 
 /// What an app file contains. All of it comes from the file, so none of it is trusted.
@@ -156,17 +162,50 @@ pub enum Installed {
 
 #[derive(Debug)]
 pub enum FromBridge {
-    Hello { version: u32 },
-    Opened { window: WindowId, label: String },
-    NewBuffer { window: WindowId, id: BufferId, buffer: Buffer },
-    Show { window: WindowId, buffer: BufferId },
-    Closed { window: WindowId },
-    Failed { window: WindowId, message: String },
-    App { system: bool, package: String, label: String, icon: OwnedFd },
+    Hello {
+        version: u32,
+    },
+    Opened {
+        window: WindowId,
+        label: String,
+    },
+    NewBuffer {
+        window: WindowId,
+        id: BufferId,
+        buffer: Buffer,
+    },
+    Show {
+        window: WindowId,
+        buffer: BufferId,
+    },
+    Closed {
+        window: WindowId,
+    },
+    Failed {
+        window: WindowId,
+        message: String,
+    },
+    App {
+        system: bool,
+        package: String,
+        label: String,
+        icon: OwnedFd,
+    },
     AppsListed,
-    Done { request: RequestId, result: std::result::Result<(), String> },
-    File { request: RequestId, file: AppFile, icon: OwnedFd },
-    Progress { request: RequestId, percent: u32 },
+    /// Has the answer, if it's a request that asks something.
+    Done {
+        request: RequestId,
+        result: std::result::Result<String, String>,
+    },
+    File {
+        request: RequestId,
+        file: AppFile,
+        icon: OwnedFd,
+    },
+    Progress {
+        request: RequestId,
+        percent: u32,
+    },
     Google(Google),
 }
 
@@ -215,13 +254,8 @@ impl ToBridge<'_> {
                 out.u32(12).u32(request).u32(action).text(package)
             }
             Self::File { request, install } => out.u32(13).u32(request).u32(install.into()),
-            Self::Extra { request, extra, add } => {
-                let extra = match extra {
-                    Extra::AuroraStore => 0,
-                    Extra::MicroG => 1,
-                };
-                out.u32(14).u32(request).u32(extra).u32(add.into())
-            }
+            Self::Extra { request, extra, add } => out.u32(14).u32(request).u32(extra as u32).u32(add.into()),
+            Self::GoogleId { request } => out.u32(15).u32(request),
         };
         out.0
     }
@@ -263,7 +297,8 @@ impl FromBridge {
             8 => Self::AppsListed,
             9 => {
                 let (request, ok) = (data.u32()?, data.u32()? != 0);
-                Self::Done { request, result: if ok { Ok(()) } else { Err(data.text()) } }
+                let text = data.text();
+                Self::Done { request, result: if ok { Ok(text) } else { Err(text) } }
             }
             10 => {
                 let (request, arm) = (data.u32()?, data.u32()? != 0);

@@ -17,6 +17,7 @@ stdenvNoCC.mkDerivation {
     fileset = lib.fileset.unions [
       ../bridge
       ../setup/apklander.rc
+      ../setup/google-id.sh
     ];
   };
 
@@ -37,7 +38,7 @@ stdenvNoCC.mkDerivation {
   '';
   installPhase = ''
     runHook preInstall
-    install -Dm644 -t $out "$OUT"/bridge/{bridge.jar,libbridge.so} setup/apklander.rc
+    install -Dm644 -t $out "$OUT"/bridge/{bridge.jar,libbridge.so} setup/{apklander.rc,google-id.sh}
     runHook postInstall
   '';
   # These files are for Android, so nothing in them may be changed for this system.
