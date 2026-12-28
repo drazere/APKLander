@@ -21,17 +21,12 @@ fn settings_portal() -> zbus::Result<Proxy<'static>> {
     )
 }
 
-/// Whether the desktop asks apps to be dark. Desktops that don't say are treated as light.
-pub fn is_dark() -> bool {
-    let read = || -> zbus::Result<bool> {
-        let portal = settings_portal()?;
-        // Desktops with an older portal only have the second one, which wraps the value once more.
-        let value: OwnedValue = portal
-            .call("ReadOne", &(NAMESPACE, KEY))
-            .or_else(|_: zbus::Error| portal.call("Read", &(NAMESPACE, KEY)))?;
-        Ok(number(&value) == Some(DARK))
-    };
-    read().unwrap_or(false)
+fn read_dark(portal: &Proxy) -> zbus::Result<bool> {
+    // Desktops with an older portal only have the second one, which wraps the value once more.
+    let value: OwnedValue = portal
+        .call("ReadOne", &(NAMESPACE, KEY))
+        .or_else(|_: zbus::Error| portal.call("Read", &(NAMESPACE, KEY)))?;
+    Ok(number(&value) == Some(DARK))
 }
 
 fn number(value: &Value) -> Option<u32> {
@@ -42,20 +37,26 @@ fn number(value: &Value) -> Option<u32> {
     }
 }
 
-/// Calls back from another thread whenever the desktop switches between light and dark.
-pub fn on_dark_changed(callback: impl Fn() + Send + 'static) {
+/// Reports whether the desktop asks apps to be dark, now and whenever that changes. Desktops that don't say are
+/// treated as light. Runs in another thread, because the portal can take many seconds to start.
+pub fn watch_dark(report: impl Fn(bool) + Send + 'static) {
     std::thread::spawn(move || {
-        // Without a portal nothing ever changes.
-        let Ok(changes) = settings_portal().and_then(|portal| portal.receive_signal("SettingChanged")) else {
-            return;
-        };
-        for change in changes {
-            let body = change.body();
-            if let Ok((namespace, key, _)) = body.deserialize::<(&str, &str, Value)>()
-                && (namespace, key) == (NAMESPACE, KEY)
-            {
-                callback();
+        let watch = || -> zbus::Result<()> {
+            let portal = settings_portal()?;
+            // Before reading, so that no change is missed in between.
+            let changes = portal.receive_signal("SettingChanged")?;
+            report(read_dark(&portal).unwrap_or(false));
+            for change in changes {
+                let body = change.body();
+                let (namespace, key, value) = body.deserialize::<(&str, &str, Value)>()?;
+                if (namespace, key) == (NAMESPACE, KEY) {
+                    report(number(&value) == Some(DARK));
+                }
             }
+            Ok(())
+        };
+        if watch().is_err() {
+            report(false);
         }
     });
 }

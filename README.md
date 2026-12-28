@@ -12,9 +12,11 @@ What works, on Wayland desktops with Waydroid 1.6:
 - Android wakes up when an app opens
 - Installed apps are in the desktop's app menu, with their own icons and a small Android badge
 - Apps follow the desktop's dark mode and this computer's time zone
-- The internet can be turned off for one app or all of them, and so can the camera, microphone and location
+- The internet can be turned off for one app or for all of them
+- The camera, microphone and location can be turned off for all apps
+- A settings panel for all of that, which can also stop, reset and uninstall apps
 
-What doesn't yet: notifications, the clipboard, the settings panel, keyboard layouts other than US, and
+What doesn't yet: notifications, the clipboard, installing apps from the panel, keyboard layouts other than US, and
 title bars on GNOME.
 
 ## Trying it from source
@@ -36,6 +38,14 @@ target/x86_64-unknown-linux-musl/release/apklander run com.android.calculator2
 
 `scripts/dev/arm-translator install` adds the ARM translator to Waydroid. Read it first, because it uses root.
 
+The settings panel needs Qt 6.8 or newer, KDE Frameworks and Kirigami Addons:
+
+```sh
+nix develop .#panel -c cmake -S panel -B build/panel -G Ninja
+nix develop .#panel -c cmake --build build/panel
+nix develop .#panel -c build/panel/apklander-settings
+```
+
 `apklander config` lists all settings and changes them. They are in `~/.config/apklander/config.toml`, which can
 also be edited by hand. Changes apply right away:
 
@@ -55,6 +65,7 @@ internet = false
 | `crates/apklander` | The daemon and the command line |
 | `crates/virtual-input` | A virtual mouse and keyboard for tests |
 | `bridge` | The part that runs inside Android |
+| `panel` | The settings panel |
 | `docs/protocol.md` | How those two talk to each other |
 | `probes` | Early experiments |
 

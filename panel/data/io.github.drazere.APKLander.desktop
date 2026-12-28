@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=APKLander
+GenericName=Android Apps
+Comment=Manage Android apps and what they can use
+Exec=apklander-settings
+Icon=io.github.drazere.APKLander
+Categories=Settings;
+Keywords=Android;APK;Waydroid;
+StartupNotify=true

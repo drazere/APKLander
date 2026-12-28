@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Build the settings panel on the build host and run it here. See scripts/remote.
+#
+#   scripts/dev/panel          Build and run
+#   scripts/dev/panel build    Only build
+#   scripts/dev/panel run      Run the last build
+#
+# Qt and the other libraries are downloaded from the Nix cache, in the versions the panel was built with.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+source .build-host
+folder=dist/panel
+
+# shellcheck disable=SC2016 # The variables belong to the build host.
+build() {
+  scripts/remote panel '
+    set -e
+    libraries=$(tr : "\n" <<< "$NIXPKGS_CMAKE_PREFIX_PATH" | while read -r path; do
+      if [ -d "$path/lib/qt-6" ] || [ -d "$path/share/icons" ]; then echo "$path"; fi
+    done)
+    cmake -S panel -B "$OUT/panel" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_CXX_FLAGS="-ffile-prefix-map=$PWD=/src" \
+      -DLINT_IMPORT_PATH="${QML_IMPORT_PATH//:/;}" > "$OUT/panel-cmake.log" || { cat "$OUT/panel-cmake.log"; exit 1; }
+    cmake --build "$OUT/panel" --target all apklander-settings_qmllint
+    echo "$libraries" > "$OUT/panel/libraries"'
+  mkdir -p $folder
+  # A running program can't be overwritten, but it can be replaced.
+  rm -f $folder/apklander-settings
+  scp -q "$BUILD_HOST:$BUILD_ROOT/out/panel/apklander-settings" "$BUILD_HOST:$BUILD_ROOT/out/panel/libraries" $folder/
+}
+
+run() {
+  local libraries
+  mapfile -t libraries < $folder/libraries
+  nix-store --realise "${libraries[@]}" >/dev/null 2>&1 || nix-store --realise "${libraries[@]}"
+  join() { local IFS=:; echo "$*"; }
+  QT_PLUGIN_PATH=$(join "${libraries[@]/%//lib/qt-6/plugins}") \
+  QML_IMPORT_PATH=$(join "${libraries[@]/%//lib/qt-6/qml}") \
+  XDG_DATA_DIRS=$PWD/panel/data:$(join "${libraries[@]/%//share}"):${XDG_DATA_DIRS:-/usr/local/share:/usr/share} \
+    exec $folder/apklander-settings
+}
+
+case ${1:-} in
+  build) build ;;
+  run) run ;;
+  '') build && run ;;
+  *) sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac

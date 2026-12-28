@@ -48,6 +48,8 @@ struct Daemon {
     launcher: Launcher,
     config: Config,
     config_changes: OwnedFd,
+    /// Unknown until the desktop has answered.
+    desktop_is_dark: Option<bool>,
     /// What Android's settings were last set to.
     android: HashMap<&'static str, String>,
     requests: HashMap<RequestId, Request>,
@@ -94,8 +96,8 @@ pub fn run() -> Result<()> {
     let bridge = Bridge::connect(&waydroid::bridge_socket()?)?;
     let launcher = Launcher::new()?;
     let queue = commands.queue();
-    desktop::on_dark_changed(move || {
-        queue.push(Command::DarkModeChanged);
+    desktop::watch_dark(move |dark| {
+        queue.push(Command::DesktopIsDark(dark));
     });
     println!("apklander: ready");
     let mut daemon = Daemon {
@@ -105,6 +107,7 @@ pub fn run() -> Result<()> {
         launcher,
         config,
         config_changes,
+        desktop_is_dark: None,
         android: HashMap::new(),
         requests: HashMap::new(),
         next_request: 1,
@@ -196,7 +199,10 @@ impl Daemon {
                 self.commands.announce("AppsChanged");
             }
             Command::App { package, action, reply } => return self.act_on_app(&package, action, reply),
-            Command::DarkModeChanged => return self.apply_settings(),
+            Command::DesktopIsDark(dark) => {
+                self.desktop_is_dark = Some(dark);
+                return self.apply_settings();
+            }
         }
         Ok(())
     }
@@ -229,8 +235,8 @@ impl Daemon {
     fn wanted_settings(&self) -> Vec<(&'static str, String)> {
         let text = |key| self.config.get(key).map(|value| value.to_string()).unwrap_or_default();
         let dark = match text("appearance.dark_mode").as_str() {
-            "desktop" => desktop::is_dark(),
-            other => other == "on",
+            "desktop" => self.desktop_is_dark,
+            other => Some(other == "on"),
         };
         let time_zone = match text("appearance.timezone") {
             zone if zone == "host" => desktop::time_zone(),
@@ -242,8 +248,9 @@ impl Daemon {
         } else {
             vec!["*"]
         };
-        vec![
-            ("dark_mode", dark.to_string()),
+        // Nothing is sent until the desktop has answered.
+        let dark = dark.map(|dark| ("dark_mode", dark.to_string()));
+        let others = [
             ("text_size", text("appearance.text_size")),
             ("timezone", time_zone),
             ("icon_badge", text("appearance.icon_badge")),
@@ -251,7 +258,8 @@ impl Daemon {
             ("camera", text("devices.camera")),
             ("location", text("devices.location")),
             ("offline_apps", blocked.join(" ")),
-        ]
+        ];
+        dark.into_iter().chain(others).collect()
     }
 
     /// Tells Android about settings that changed.

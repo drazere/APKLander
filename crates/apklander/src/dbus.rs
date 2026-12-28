@@ -51,7 +51,7 @@ pub enum Command {
         action: AppAction,
         reply: Reply<()>,
     },
-    DarkModeChanged,
+    DesktopIsDark(bool),
 }
 
 pub struct AppInfo {

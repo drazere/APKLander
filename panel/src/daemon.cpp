@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "daemon.h"
+
+#include <KWaylandExtras>
+#include <KWindowSystem>
+#include <kwindowsystem_version.h>
+#include <QDBusArgument>
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusMessage>
+#include <QDBusPendingCallWatcher>
+#include <QDBusServiceWatcher>
+#include <QDBusVariant>
+#include <QFileInfo>
+#include <QFuture>
+#include <QUrl>
+
+using namespace Qt::StringLiterals;
+
+namespace
+{
+const QString NAME = u"io.github.drazere.APKLander"_s;
+const QString PATH = u"/io/github/drazere/APKLander"_s;
+}
+
+Daemon::Daemon(QObject *parent)
+    : QObject(parent)
+{
+    auto bus = QDBusConnection::sessionBus();
+    bus.connect(NAME, PATH, NAME, u"SettingsChanged"_s, this, SLOT(loadSettings()));
+    bus.connect(NAME, PATH, NAME, u"AppsChanged"_s, this, SLOT(loadApps()));
+
+    auto watcher = new QDBusServiceWatcher(NAME, bus, QDBusServiceWatcher::WatchForOwnerChange, this);
+    connect(watcher, &QDBusServiceWatcher::serviceRegistered, this, [this] {
+        loadSettings();
+        loadApps();
+    });
+    connect(watcher, &QDBusServiceWatcher::serviceUnregistered, this, [this] { setState(Stopped); });
+    loadSettings();
+    loadApps();
+}
+
+void Daemon::setState(State state)
+{
+    if (m_state != state) {
+        m_state = state;
+        Q_EMIT stateChanged();
+        if (state == Stopped) {
+            m_settings.clear();
+            m_apps.clear();
+            Q_EMIT settingsChanged();
+            Q_EMIT appsChanged();
+        }
+    }
+}
+
+void Daemon::call(const QString &method, const QVariantList &arguments, const Handler &onReply)
+{
+    auto message = QDBusMessage::createMethodCall(NAME, PATH, NAME, method);
+    message.setArguments(arguments);
+    auto watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(message), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, onReply] {
+        watcher->deleteLater();
+        const auto reply = watcher->reply();
+        if (reply.type() != QDBusMessage::ErrorMessage) {
+            setState(Running);
+            if (onReply) {
+                onReply(reply);
+            }
+            return;
+        }
+        if (watcher->error().type() == QDBusError::ServiceUnknown) {
+            setState(Stopped);
+        } else {
+            Q_EMIT failed(reply.errorMessage());
+        }
+    });
+}
+
+void Daemon::loadSettings()
+{
+    call(u"Settings"_s, {}, [this](const QDBusMessage &reply) {
+        m_settings = qdbus_cast<QVariantMap>(reply.arguments().value(0));
+        Q_EMIT settingsChanged();
+    });
+}
+
+void Daemon::loadApps()
+{
+    call(u"Apps"_s, {}, [this](const QDBusMessage &reply) {
+        m_apps.clear();
+        auto apps = qdbus_cast<QList<QVariantMap>>(reply.arguments().value(0));
+        for (auto &app : apps) {
+            // The time makes QML load a changed icon again.
+            const QFileInfo icon(app.value(u"icon"_s).toString());
+            auto url = QUrl::fromLocalFile(icon.filePath());
+            url.setQuery(QString::number(icon.lastModified().toMSecsSinceEpoch()));
+            app.insert(u"icon"_s, url);
+            m_apps.insert(app.value(u"package"_s).toString(), app);
+        }
+        Q_EMIT appsChanged();
+    });
+}
+
+void Daemon::set(const QString &key, const QVariant &value)
+{
+    call(u"Set"_s, {key, QVariant::fromValue(QDBusVariant(value))});
+}
+
+void Daemon::open(const QString &package, QWindow *window)
+{
+    if (!KWindowSystem::isPlatformWayland() || !window) {
+        return call(u"Open"_s, {package, QString()});
+    }
+    const auto openWithToken = [this, package](const QString &token) { call(u"Open"_s, {package, token}); };
+#if KWINDOWSYSTEM_VERSION >= QT_VERSION_CHECK(6, 19, 0)
+    KWaylandExtras::xdgActivationToken(window, NAME).then(this, openWithToken);
+#else
+    connect(
+        KWaylandExtras::self(), &KWaylandExtras::xdgActivationTokenArrived, this,
+        [openWithToken](int, const QString &token) { openWithToken(token); }, Qt::SingleShotConnection);
+    KWaylandExtras::requestXdgActivationToken(window, KWaylandExtras::lastInputSerial(window), NAME);
+#endif
+}
+
+void Daemon::showInMenu(const QString &package, bool shown)
+{
+    call(u"ShowInMenu"_s, {package, shown});
+}
+
+void Daemon::stop(const QString &package)
+{
+    call(u"Stop"_s, {package});
+}
+
+void Daemon::clearData(const QString &package)
+{
+    call(u"ClearData"_s, {package});
+}
+
+void Daemon::uninstall(const QString &package)
+{
+    call(u"Uninstall"_s, {package});
+}

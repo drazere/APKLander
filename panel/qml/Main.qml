@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import org.kde.kirigami as Kirigami
+import io.github.drazere.apklander
+
+Kirigami.ApplicationWindow {
+    id: window
+
+    title: (pageStack.currentItem as Kirigami.Page)?.title ?? ""
+    width: Kirigami.Units.gridUnit * 48
+    height: Kirigami.Units.gridUnit * 34
+    minimumWidth: Kirigami.Units.gridUnit * 18
+    minimumHeight: Kirigami.Units.gridUnit * 16
+
+    property string section: "AppsPage"
+
+    function show(page: string): void {
+        section = page;
+        pageStack.clear();
+        pageStack.push(Qt.createComponent("io.github.drazere.apklander", page));
+    }
+
+    pageStack.globalToolBar.style: Kirigami.ApplicationHeaderStyle.ToolBar
+    pageStack.globalToolBar.showNavigationButtons: Kirigami.ApplicationHeaderStyle.ShowBackButton
+    // One page at a time. An app's page replaces the list instead of squeezing in next to it.
+    pageStack.columnView.columnResizeMode: Kirigami.ColumnView.SingleColumn
+
+    globalDrawer: Kirigami.GlobalDrawer {
+        modal: !window.wideScreen
+        width: Kirigami.Units.gridUnit * 11
+        actions: [
+            Section {
+                text: qsTr("Apps")
+                icon.name: "applications-all-symbolic"
+                page: "AppsPage"
+            },
+            Section {
+                text: qsTr("Look")
+                icon.name: "color-management-symbolic"
+                page: "LookPage"
+            },
+            Section {
+                text: qsTr("Privacy")
+                icon.name: "view-visible-symbolic"
+                page: "PrivacyPage"
+            }
+        ]
+    }
+
+    component Section: Kirigami.Action {
+        required property string page
+        checked: window.section === page
+        onTriggered: window.show(page)
+    }
+
+    Connections {
+        target: Daemon
+        function onFailed(message: string): void {
+            window.showPassiveNotification(message, "long");
+        }
+    }
+
+    Component.onCompleted: show("AppsPage")
+}

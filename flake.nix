@@ -59,6 +59,34 @@
           ANDROID_HOME = sdk;
           ANDROID_NDK_ROOT = "${sdk}/ndk-bundle";
         };
+
+        panel = pkgs.mkShell {
+          packages = [
+            pkgs.cmake
+            pkgs.ninja
+            pkgs.kdePackages.extra-cmake-modules
+          ];
+          buildInputs = with pkgs.kdePackages; [
+            qtbase
+            qtdeclarative
+            qtsvg
+            kirigami
+            kirigami-addons
+            qqc2-desktop-style
+            breeze
+            breeze-icons
+            kcolorscheme
+          ];
+          dontWrapQtApps = true;
+          # Every library has a folder of its own, so Qt has to be told where they all are.
+          shellHook = ''
+            for path in ''${NIXPKGS_CMAKE_PREFIX_PATH//:/ }; do
+              [ ! -d "$path/lib/qt-6/qml" ] || export QML_IMPORT_PATH=$path/lib/qt-6/qml:$QML_IMPORT_PATH
+              [ ! -d "$path/lib/qt-6/plugins" ] || export QT_PLUGIN_PATH=$path/lib/qt-6/plugins:$QT_PLUGIN_PATH
+              [ ! -d "$path/share" ] || export XDG_DATA_DIRS=$path/share:$XDG_DATA_DIRS
+            done
+          '';
+        };
       };
 
       formatter.${system} = pkgs.nixfmt;
