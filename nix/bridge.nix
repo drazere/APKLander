@@ -18,6 +18,7 @@ stdenvNoCC.mkDerivation {
       ../bridge
       ../setup/apklander.rc
       ../setup/google-id.sh
+      ../setup/vintf.xml
     ];
   };
 
@@ -38,7 +39,7 @@ stdenvNoCC.mkDerivation {
   '';
   installPhase = ''
     runHook preInstall
-    install -Dm644 -t $out "$OUT"/bridge/{bridge.jar,libbridge.so,keyboard.apk} setup/{apklander.rc,google-id.sh}
+    install -Dm644 -t $out "$OUT"/bridge/{bridge.jar,libbridge.so,keyboard.apk} setup/{apklander.rc,google-id.sh,vintf.xml}
     runHook postInstall
   '';
   # These files are for Android, so nothing in them may be changed for this system.

@@ -5,13 +5,16 @@
 
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
-    io,
-    os::{fd::OwnedFd, unix::fs::FileExt},
+    fs, io,
+    os::fd::OwnedFd,
     path::{Path, PathBuf},
 };
 
-use crate::{Result, files::replace_if_changed, waydroid::data_home};
+use crate::{
+    Result,
+    files::{self, replace_if_changed},
+    waydroid::data_home,
+};
 
 const PLAY_STORE: &str = "com.android.vending";
 const MAX_ICON: u64 = 1024 * 1024;
@@ -204,14 +207,7 @@ pub fn is_package_name(name: &str) -> bool {
 }
 
 pub fn read_icon(icon: OwnedFd) -> Result<Vec<u8>> {
-    let file = File::from(icon);
-    let info = file.metadata()?;
-    // Reading anything else, such as a pipe, could wait forever.
-    if !info.is_file() || info.len() > MAX_ICON {
-        return Err("the icon isn't a small file".into());
-    }
-    let mut data = vec![0; info.len() as usize];
-    file.read_exact_at(&mut data, 0)?;
+    let data = files::read_small(icon, MAX_ICON).map_err(|e| format!("can't read the icon: {e}"))?;
     if !data.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err("the icon isn't a PNG image".into());
     }
@@ -297,7 +293,7 @@ mod tests {
     fn icon(folder: &Path, contents: &[u8]) -> OwnedFd {
         let path = folder.join("icon");
         fs::write(&path, contents).unwrap();
-        File::open(path).unwrap().into()
+        fs::File::open(path).unwrap().into()
     }
 
     fn files(folder: &Path) -> Vec<String> {

@@ -4,6 +4,7 @@
 use std::{
     collections::HashMap,
     error::Error,
+    hash::{BuildHasher, RandomState},
     os::fd::{AsFd, OwnedFd},
     path::Path,
     sync::mpsc,
@@ -16,14 +17,17 @@ use crate::{
     Result,
     android::{self, Found},
     bridge::Bridge,
-    config::{self, CORES, Config, FIXED, RIGHT_CLICK, SETTINGS, SYSTEM_APPS, Value},
+    config::{self, CLIPBOARD, CORES, Config, FIXED, RIGHT_CLICK, SETTINGS, SYSTEM_APPS, Value},
     dbus::{self, AppInfo, Command, Commands, DescribedFile, Reply, Work},
-    desktop, keys,
+    desktop, files, keys,
     launcher::{self, Launcher},
-    protocol::{AppAction, AppFile, DisplaySize, Extra, FromBridge, Google, RequestId, ToBridge, VERSION},
+    protocol::{
+        AppAction, AppFile, Clipboard, Copied, DisplaySize, Extra, FromBridge, Google, RequestId, ToBridge,
+        VERSION,
+    },
     waydroid,
     wayland::Wayland,
-    window::{Backend, Event, Key, KeyAction, TouchPhase, WindowId},
+    window::{Backend, Clip, Event, Key, KeyAction, TouchPhase, WindowId},
 };
 
 const BUTTON_LEFT: u32 = 0x110;
@@ -42,6 +46,9 @@ const UNFREEZE_INTERVAL: Duration = Duration::from_millis(250);
 
 /// How long to wait for more work before Android is frozen again, if it was only woken up to change something.
 const REFREEZE_DELAY: Duration = Duration::from_secs(2);
+
+/// The longest text that is taken from Android's clipboard, in bytes.
+const MAX_COPIED: u64 = 4 << 20;
 
 const AURORA_STORE: &str = "com.aurora.store";
 
@@ -82,6 +89,9 @@ struct Daemon {
     woken_for_work: Option<Instant>,
     apps: HashMap<WindowId, App>,
     next_window: WindowId,
+    /// What both clipboards have in common, as a hash, so that passwords don't stay in memory. `None` if that's unknown.
+    clipboard: Option<u64>,
+    hasher: RandomState,
     unfrozen_at: Instant,
 }
 
@@ -167,6 +177,8 @@ pub fn run() -> Result<()> {
         woken_for_work: None,
         apps: HashMap::new(),
         next_window: 1,
+        clipboard: None,
+        hasher: RandomState::new(),
         unfrozen_at: Instant::now(),
     };
     daemon.start_android();
@@ -270,6 +282,7 @@ impl Daemon {
                 self.set_android(Android::Running(bridge));
                 self.woken_for_work = was_frozen.then(Instant::now);
                 self.applied.clear();
+                self.clipboard = None;
                 self.apply_settings();
                 self.limit_cores(None);
                 for work in std::mem::take(&mut self.waiting) {
@@ -548,13 +561,57 @@ impl Daemon {
             ("camera", text("devices.camera")),
             ("location", text("devices.location")),
             ("cores", self.wanted_cores().to_string()),
+            ("clipboard", self.shares_clipboard("from_apps").to_string()),
             ("offline_apps", blocked.join(" ")),
         ];
         dark.into_iter().chain(others).collect()
     }
 
+    fn shares_clipboard(&self, direction: &str) -> bool {
+        matches!(self.config.get(CLIPBOARD), Ok(Value::Text(shared)) if shared == "both" || shared == direction)
+    }
+
+    /// Something was copied on the desktop, or its clipboard was only read again.
+    fn copied_on_desktop(&mut self, clip: Option<Clip>) {
+        let new = clip.as_ref().map(|clip| self.hasher.hash_one(clip));
+        if new == self.clipboard {
+            return;
+        }
+        let Android::Running(bridge) = &self.android else {
+            return;
+        };
+        self.clipboard = new;
+        let Some(Clip { text, secret }) = clip else {
+            return send(bridge, &ToBridge::Clipboard(Clipboard::Cleared));
+        };
+        let message = ToBridge::Clipboard(if secret { Clipboard::Secret } else { Clipboard::Text });
+        let sent = files::in_memory(text.as_bytes())
+            .map_err(Into::into)
+            .and_then(|text| bridge.send_with_file(&message, text.as_fd()));
+        if let Err(error) = sent {
+            eprintln!("apklander: can't copy to Android: {error}");
+        }
+    }
+
+    fn copied_in_android(&mut self, copied: Option<Copied>) {
+        // What the desktop has can be sent again now, even if it's the same as before.
+        self.clipboard = None;
+        let Some(Copied { text, secret }) = copied.filter(|_| self.shares_clipboard("from_apps")) else {
+            return;
+        };
+        match files::read_small(text, MAX_COPIED) {
+            Ok(text) => {
+                let clip = Clip { text: String::from_utf8_lossy(&text).into_owned(), secret };
+                self.clipboard = Some(self.hasher.hash_one(&clip));
+                self.backend.copy(clip);
+            }
+            Err(error) => eprintln!("apklander: can't copy from Android: {error}"),
+        }
+    }
+
     /// Tells Android about settings that changed.
     fn apply_settings(&mut self) {
+        self.backend.watch_clipboard(self.shares_clipboard("to_apps"));
         if !self.is_running() {
             return;
         }
@@ -811,6 +868,7 @@ impl Daemon {
                 self.commands.announce("ExtrasChanged");
             }
             FromBridge::Google(google) => self.google_known(google),
+            FromBridge::Copied(copied) => self.copied_in_android(copied),
             FromBridge::Done { request, result } => match self.requests.remove(&request) {
                 Some(Request::App(reply)) => drop(reply.try_send(result.map(drop))),
                 Some(Request::GoogleId(reply)) => drop(reply.try_send(result)),
@@ -909,6 +967,7 @@ impl Daemon {
                 self.right_button(window, false);
                 self.send(&ToBridge::Hover { window, inside: false, x, y })
             }
+            Event::ClipboardChanged(clip) => self.copied_on_desktop(clip),
             Event::Button { window, button, pressed } => self.button(window, button, pressed),
             Event::Scrolled { window, horizontal, vertical } => {
                 let Some(app) = self.apps.get(&window) else {

@@ -7,6 +7,7 @@ import android.app.ITaskStackListener
 import android.app.Instrumentation
 import android.app.TaskStackListener
 import android.content.AttributionSource
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ApplicationInfo
@@ -103,6 +104,10 @@ internal class AndroidSystem {
         .also { PowerManager::class.java.getDeclaredField("mContext").apply { isAccessible = true }.set(it, context) }
         .newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "apklander:window")
         .apply { setReferenceCounted(false) }
+
+    fun clipboard(handler: Handler): ClipboardManager =
+        ClipboardManager::class.java.getDeclaredConstructor(Context::class.java, Handler::class.java)
+            .apply { isAccessible = true }.newInstance(context, handler)
 
     /** Unlike getSystemService(), which would claim that we are the package "android". */
     private fun <T> create(manager: Class<T>): T =

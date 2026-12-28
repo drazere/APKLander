@@ -74,6 +74,12 @@ pub const SETTINGS: &[Setting] = &[
         help: "Show the apps that came with Android in the app menu",
     },
     Setting {
+        key: CLIPBOARD,
+        kind: Kind::Choice(&["both", "to_apps", "from_apps", "off"]),
+        default: Value::Text(Cow::Borrowed("both")),
+        help: "Which way copied text is shared between the desktop and apps",
+    },
+    Setting {
         key: RIGHT_CLICK,
         kind: Kind::Choice(&["hold", "mouse"]),
         default: Value::Text(Cow::Borrowed("hold")),
@@ -102,6 +108,7 @@ pub const SETTINGS: &[Setting] = &[
 ];
 
 pub const CORES: &str = "performance.cores";
+pub const CLIPBOARD: &str = "sharing.clipboard";
 pub const RIGHT_CLICK: &str = "input.right_click";
 pub const SYSTEM_APPS: &str = "appearance.system_apps";
 

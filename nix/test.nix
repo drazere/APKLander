@@ -156,6 +156,13 @@ testers.runNixOSTest {
         keyboard = "io.github.drazere.apklander.keyboard/.Keyboard"
         machine.wait_until_succeeds(f"{ANDROID} settings get secure default_input_method | grep -x {keyboard}", timeout=30)
 
+    with subtest("Only APKLander shares the clipboard"):
+        # Without the empty input, these would read what the test wants to run next.
+        services = machine.succeed(f"{ANDROID} service list </dev/null")
+        assert "clipboard:" in services and "waydroidclipboard" not in services, services
+        drivers = machine.succeed(f"{ANDROID} lshal </dev/null 2>/dev/null")
+        assert "IWaydroidDisplay" in drivers and "IWaydroidClipboard" not in drivers, drivers
+
     def install(file):
         return machine.succeed(alice(f"apklander install {file}")).strip()
 
@@ -278,6 +285,7 @@ testers.runNixOSTest {
     with subtest("Turning it off removes it from Android"):
         machine.succeed("/run/booted-system/specialisation/off/bin/switch-to-configuration test >&2")
         machine.fail(f"test -e {OVERLAY}/etc/init/apklander.rc")
+        machine.fail("test -e /var/lib/waydroid/overlay/vendor/etc")
         machine.fail("test -e /var/lib/waydroid/apklander-files")
         machine.succeed("test -e /var/lib/waydroid/waydroid.cfg")
   '';

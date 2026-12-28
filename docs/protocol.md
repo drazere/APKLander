@@ -1,4 +1,4 @@
-# Bridge protocol, version 8
+# Bridge protocol, version 9
 
 How the daemon (Linux) and the bridge (Android) talk to each other.
 
@@ -31,6 +31,7 @@ How the daemon (Linux) and the bridge (Android) talk to each other.
 | 15 | Ask for the number that Google knows this Android by | `request: u32` |
 | 16 | Type a character | `window: u32, character: u32`, a Unicode code point |
 | 17 | Right click | `window: u32, mouse: u32 (1 as the button of a mouse, 0 as a finger that is held down), pressed: u32, x: f32, y: f32` |
+| 18 | Something was copied on the desktop | `kind: u32 (0 text, 1 a secret such as a password, 2 nothing, because the clipboard was cleared)`. The text is attached as a file descriptor |
 
 ## Bridge to daemon
 
@@ -48,6 +49,7 @@ How the daemon (Linux) and the bridge (Android) talk to each other.
 | 10 | What is in an app file | `request: u32, arm: u32 (1 if it needs the ARM translator), installed: u32 (0 no, 1 an older version, 2 this version, 3 a newer one)`, then package and version, each as `length: u32, str of that length`, then `label: str`. The icon is attached as in 7 |
 | 11 | Progress of an installation | `request: u32, percent: u32`, of copying the app to Android, or of downloading an extra |
 | 12 | Google's services | `kind: u32 (0 none, 1 microG, 2 Google's own)`. Sent before 8 |
+| 13 | An app copied something | Like 18 in the other direction. It's sent when the clipboard was cleared even if copied text isn't shared, because Android does that by itself after an hour |
 
 The bridge sends the list of apps with a launcher icon after connecting, and again in full whenever it changes.
 
@@ -64,7 +66,7 @@ need. It answers with 11 and ends with 9, after it has sent the changed list of 
 
 | Setting | Values |
 |---|---|
-| `dark_mode`, `icon_badge`, `microphone`, `camera`, `location` | `true` or `false` |
+| `dark_mode`, `icon_badge`, `microphone`, `camera`, `location`, `clipboard` (whether to send what apps copy) | `true` or `false` |
 | `text_size` | A number, where `1` is normal |
 | `timezone` | A name like `Europe/Berlin` |
 | `offline_apps` | Package names separated by spaces, or `*` for all apps |

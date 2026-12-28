@@ -6,7 +6,7 @@ import android.system.OsConstants
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-internal const val PROTOCOL_VERSION = 8
+internal const val PROTOCOL_VERSION = 9
 
 /** Sends messages to the daemon. See docs/protocol.md. Only used from the main thread. */
 internal class Connection(private val fd: Int) {
@@ -57,6 +57,11 @@ internal class Connection(private val fd: Int) {
     fun progress(request: Int, percent: Int) = send(11) { putInt(request).putInt(percent) }
 
     fun google(google: Google) = send(12) { putInt(google.ordinal) }
+
+    /** Null if the clipboard was cleared. */
+    fun copied(text: String?, isSecret: Boolean) = send(13, text?.toByteArray()) {
+        putInt(if (text == null) 2 else if (isSecret) 1 else 0)
+    }
 
     private fun send(type: Int, file: ByteArray? = null, fields: ByteBuffer.() -> Unit) {
         buffer.clear()

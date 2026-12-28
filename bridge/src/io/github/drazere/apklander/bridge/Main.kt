@@ -46,7 +46,9 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
 
     /** For slow work. One thread, so that everything happens in the order it was asked for. */
     private val worker = Executors.newSingleThreadExecutor()
-    private val settings = Settings(system) { handler.post(listApps) }
+    private val clipboard = Clipboard(system.clipboard(handler)) { text, isSecret -> connection?.copied(text, isSecret) }
+    private val settings =
+        Settings(system, { isShared -> handler.post { clipboard.isShared = isShared } }) { handler.post(listApps) }
 
     /** Installing can take minutes, and nothing else should wait for that. */
     private val installer = Executors.newSingleThreadExecutor()
@@ -120,7 +122,7 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
 
     private fun handle(message: ByteBuffer, file: ParcelFileDescriptor?) {
         val connection = connection
-        if (connection == null || message.getInt(0) != 13) file?.close()
+        if (connection == null || message.getInt(0) !in TYPES_WITH_FILE) file?.close()
         if (connection == null) return
         val type = message.int
         if (type == 1) {
@@ -168,6 +170,11 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
                 }
                 handler.post { if (this.connection === connection) connection.done(id, error, number.orEmpty()) }
             }
+        }
+        if (type == 18) {
+            if (id == 2) return clipboard.clear()
+            val text = ParcelFileDescriptor.AutoCloseInputStream(file ?: return).use { it.readBytes() }
+            return clipboard.set(String(text), isSecret = id == 1)
         }
         val window = windows[id] ?: return // Closed while the message was on its way.
         with(message) {
@@ -275,6 +282,7 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
     }
 
     private companion object {
+        val TYPES_WITH_FILE = setOf(13, 18)
         const val ENDED_DELAY_MS = 300L
         const val APPS_DELAY_MS = 500L
     }

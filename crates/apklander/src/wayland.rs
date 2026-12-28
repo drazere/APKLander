@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Wayland window backend.
 
+mod clipboard;
+
 use std::{
     collections::HashMap,
     fs::File,
@@ -21,6 +23,7 @@ use wayland_client::{
         wl_buffer::{self, WlBuffer},
         wl_callback::{self, WlCallback},
         wl_compositor::WlCompositor,
+        wl_data_device::WlDataDevice,
         wl_keyboard::{self, WlKeyboard},
         wl_pointer::{self, WlPointer},
         wl_registry::{self, WlRegistry},
@@ -65,7 +68,8 @@ use wayland_protocols::{
 use crate::{
     Result,
     keyboard::Keyboard,
-    window::{Backend, Buffer, BufferId, Event, KeyAction, TouchPhase, WindowId},
+    wayland::clipboard::Clipboard,
+    window::{Backend, Buffer, BufferId, Clip, Event, KeyAction, TouchPhase, WindowId},
 };
 
 /// Used when the compositor leaves the size to us. Shaped like a phone.
@@ -82,6 +86,7 @@ struct State {
     windows: HashMap<WindowId, Window>,
     seats: Vec<Seat>,
     input: Input,
+    clipboard: Clipboard,
     events: Vec<Event>,
 }
 
@@ -132,6 +137,8 @@ struct Input {
     scroll: Scroll,
     /// Which window each finger is on.
     touches: HashMap<i32, WindowId>,
+    /// Belongs to the newest key press, click or touch. The desktop wants to know what made us copy something.
+    serial: u32,
 }
 
 /// How keys repeat, as set in the desktop.
@@ -153,11 +160,12 @@ struct Seat {
     keyboard: Option<WlKeyboard>,
     pointer: Option<WlPointer>,
     touch: Option<WlTouch>,
+    clipboard: Option<WlDataDevice>,
 }
 
 impl Seat {
-    fn new(seat: WlSeat) -> Self {
-        Self { seat, keyboard: None, pointer: None, touch: None }
+    fn new(seat: WlSeat, clipboard: Option<WlDataDevice>) -> Self {
+        Self { seat, keyboard: None, pointer: None, touch: None, clipboard }
     }
 }
 
@@ -178,16 +186,23 @@ impl Wayland {
         })?;
         let (globals, queue) = registry_queue_init::<State>(&connection)?;
         let qh = queue.handle();
+        let clipboard = Clipboard::new(globals.bind(&qh, 1..=3, ()).ok());
         let state = State {
             globals: Globals::bind(&globals, &qh)?,
             windows: HashMap::new(),
             seats: globals.contents().with_list(|list| {
                 list.iter()
                     .filter(|g| g.interface == WlSeat::interface().name)
-                    .map(|g| Seat::new(globals.registry().bind(g.name, g.version.min(9), &qh, ())))
+                    .map(|g| {
+                        let seat = globals.registry().bind(g.name, g.version.min(9), &qh, ());
+                        let clipboard = clipboard.manager.as_ref();
+                        let clipboard = clipboard.map(|manager| manager.get_data_device(&seat, &qh, ()));
+                        Seat::new(seat, clipboard)
+                    })
                     .collect()
             }),
             input: Input::default(),
+            clipboard,
             events: Vec::new(),
         };
         Ok(Self { connection, queue, state })
@@ -232,6 +247,7 @@ impl Backend for Wayland {
         };
         let mut fds = vec![PollFd::from_borrowed_fd(guard.connection_fd(), PollFlags::IN)];
         fds.extend(others.iter().map(|fd| PollFd::from_borrowed_fd(*fd, PollFlags::IN)));
+        fds.extend(self.state.clipboard.pipe().map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)));
         let until_repeat =
             self.state.input.repeating.map(|(_, at)| at.saturating_duration_since(Instant::now()));
         let timeout = [timeout, until_repeat].into_iter().flatten().min();
@@ -249,9 +265,13 @@ impl Backend for Wayland {
             };
             self.queue.dispatch_pending(&mut self.state)?;
         }
+        if ready.get(1 + others.len()) == Some(&true) {
+            let copied = self.state.clipboard.read();
+            self.state.events.extend(copied);
+        }
         // After reading, so that a key that was just released doesn't repeat again.
         self.state.repeat_key();
-        Ok(ready[1..].to_vec())
+        Ok(ready[1..=others.len()].to_vec())
     }
 
     fn take_events(&mut self) -> Vec<Event> {
@@ -335,6 +355,17 @@ impl Backend for Wayland {
         window.buffer_size = size;
         window.forget_old_buffers();
         window.buffers.insert(buffer_id, KnownBuffer { buffer: wl_buffer, size, in_use: false });
+    }
+
+    fn watch_clipboard(&mut self, on: bool) {
+        let copied = self.state.clipboard.watch(on);
+        self.state.events.extend(copied);
+    }
+
+    fn copy(&mut self, clip: Clip) {
+        let State { clipboard, seats, input, .. } = &self.state;
+        let devices = seats.iter().filter_map(|seat| seat.clipboard.as_ref());
+        clipboard.offer(clip, devices, input.serial, &self.queue.handle());
     }
 
     fn show(&mut self, id: WindowId, buffer: BufferId) {
@@ -709,7 +740,8 @@ impl Dispatch<WlKeyboard, ()> for State {
                     eprintln!("apklander: {error}");
                 }
             }
-            wl_keyboard::Event::Enter { surface, .. } => {
+            wl_keyboard::Event::Enter { serial, surface, .. } => {
+                state.input.serial = serial;
                 state.input.keyboard_window = window_of(&surface);
                 if let Some(window) = state.input.keyboard_window {
                     state.events.push(Event::Focused { window });
@@ -723,7 +755,8 @@ impl Dispatch<WlKeyboard, ()> for State {
                     state.events.extend(held.into_iter().map(|key| Event::Key { window, key, action }));
                 }
             }
-            wl_keyboard::Event::Key { key, state: WEnum::Value(key_state), .. } => {
+            wl_keyboard::Event::Key { serial, key, state: WEnum::Value(key_state), .. } => {
+                state.input.serial = serial;
                 if let Some(window) = state.input.keyboard_window
                     && key_state != wl_keyboard::KeyState::Repeated
                 {
@@ -780,7 +813,8 @@ impl Dispatch<WlPointer, ()> for State {
             wl_pointer::Event::Motion { surface_x, surface_y, .. } => {
                 state.pointer_moved(surface_x, surface_y)
             }
-            wl_pointer::Event::Button { button, state: WEnum::Value(button_state), .. } => {
+            wl_pointer::Event::Button { serial, button, state: WEnum::Value(button_state), .. } => {
+                state.input.serial = serial;
                 if let Some(window) = state.input.pointer_window {
                     let pressed = button_state == wl_pointer::ButtonState::Pressed;
                     state.events.push(Event::Button { window, button, pressed });
@@ -820,7 +854,8 @@ impl Dispatch<WlTouch, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         let (id, phase, position) = match event {
-            wl_touch::Event::Down { surface, id, x, y, .. } => {
+            wl_touch::Event::Down { serial, surface, id, x, y, .. } => {
+                state.input.serial = serial;
                 let Some(window) = window_of(&surface) else { return };
                 state.input.touches.insert(id, window);
                 (id, TouchPhase::Down, (x, y))

@@ -8,7 +8,7 @@ use crate::{
     window::{Buffer, BufferId, KeyAction, Plane, TouchPhase, WindowId},
 };
 
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 
 /// A generous limit for one message. File descriptors don't count.
 pub const MAX_MESSAGE: usize = 4096;
@@ -54,6 +54,15 @@ impl Extra {
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|extra| extra.name() == name)
     }
+}
+
+/// What happened to the clipboard.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Clipboard {
+    Text,
+    /// A password, for example.
+    Secret,
+    Cleared,
 }
 
 /// Which kind of Google's services Android has.
@@ -116,6 +125,8 @@ pub enum ToBridge<'a> {
         window: WindowId,
         character: char,
     },
+    /// The text is attached, if there is one.
+    Clipboard(Clipboard),
     RightClick {
         window: WindowId,
         /// As the button of a mouse. Otherwise as a finger that is held down.
@@ -222,6 +233,15 @@ pub enum FromBridge {
         percent: u32,
     },
     Google(Google),
+    /// Something was copied in Android. `None` if its clipboard was cleared.
+    Copied(Option<Copied>),
+}
+
+/// Text from an app, in a file.
+#[derive(Debug)]
+pub struct Copied {
+    pub text: OwnedFd,
+    pub secret: bool,
 }
 
 impl ToBridge<'_> {
@@ -275,6 +295,7 @@ impl ToBridge<'_> {
             Self::RightClick { window, mouse, pressed, x, y } => {
                 out.u32(17).u32(window).u32(mouse.into()).u32(pressed.into()).f32(x).f32(y)
             }
+            Self::Clipboard(clipboard) => out.u32(18).u32(clipboard as u32),
         };
         out.0
     }
@@ -341,6 +362,13 @@ impl FromBridge {
                 0 => Google::None,
                 1 => Google::MicroG,
                 _ => Google::Play,
+            }),
+            13 => Self::Copied(match data.u32()? {
+                2 => None,
+                kind => {
+                    let text = fds.into_iter().next().ok_or("copied text without the text")?;
+                    Some(Copied { text, secret: kind == 1 })
+                }
             }),
             other => return Err(format!("unknown message type {other} from the bridge").into()),
         })
@@ -486,6 +514,17 @@ mod tests {
         assert_eq!((request, file), (6, expected));
         assert!(FromBridge::decode(&data, vec![]).is_err());
         assert!(FromBridge::decode(&data[..22], vec![fd()]).is_err());
+    }
+
+    #[test]
+    fn copies_text_both_ways() {
+        assert_eq!(ToBridge::Clipboard(Clipboard::Secret).encode(), words(&[18, 1]));
+        assert_eq!(ToBridge::Clipboard(Clipboard::Cleared).encode(), words(&[18, 2]));
+        let decode = |kind, fds| FromBridge::decode(&words(&[13, kind]), fds);
+        assert!(matches!(decode(0, vec![fd()]), Ok(FromBridge::Copied(Some(Copied { secret: false, .. })))));
+        assert!(matches!(decode(1, vec![fd()]), Ok(FromBridge::Copied(Some(Copied { secret: true, .. })))));
+        assert!(matches!(decode(2, vec![]), Ok(FromBridge::Copied(None))));
+        assert!(decode(0, vec![]).is_err());
     }
 
     #[test]

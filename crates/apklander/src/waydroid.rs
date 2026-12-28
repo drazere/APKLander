@@ -68,12 +68,32 @@ pub fn data_home() -> Result<PathBuf> {
 
 /// Starts Android. The thread ends when Waydroid's own process for this does, which is when Android stops.
 pub fn start() -> Result<JoinHandle<()>> {
-    let mut session = process::Command::new("waydroid")
+    let mut session = process::Command::new("waydroid");
+    if let Err(error) = replace_clipboard(&mut session) {
+        eprintln!("apklander: can't turn off Waydroid's clipboard: {error}");
+    }
+    let mut session = session
         .args(["session", "start"])
         .stdin(Stdio::null())
         .spawn()
         .map_err(|e| format!("can't run waydroid: {e}"))?;
     Ok(thread::spawn(move || drop(session.wait())))
+}
+
+/// Waydroid gives Android the clipboard whenever anything in it asks, and has no setting for that. It does without if
+/// it can't load the library for it.
+fn replace_clipboard(waydroid: &mut process::Command) -> Result<()> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR isn't set")?;
+    let folder = Path::new(&runtime).join("apklander/python");
+    fs::create_dir_all(&folder)?;
+    fs::write(folder.join("pyclip.py"), "raise ImportError('APKLander shares the clipboard itself')\n")?;
+    let mut paths = folder.into_os_string();
+    if let Some(others) = std::env::var_os("PYTHONPATH").filter(|others| !others.is_empty()) {
+        paths.push(":");
+        paths.push(others);
+    }
+    waydroid.env("PYTHONPATH", paths);
+    Ok(())
 }
 
 /// With `wake_service`, Waydroid's service is started for this if it isn't running. Otherwise it's left alone, because

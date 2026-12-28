@@ -36,7 +36,27 @@ FormCard.FormCardPage {
     FormCard.FormSectionText {
         text: qsTr("Apps still have to ask for the camera, microphone and location before they can use them.")
     }
+
+    FormCard.FormHeader {
+        title: qsTr("Clipboard")
+    }
+    FormCard.FormCard {
+        SettingChoice {
+            text: qsTr("Share copied text")
+            key: "sharing.clipboard"
+            choices: [
+                { text: qsTr("Between the desktop and apps"), value: "both" },
+                { text: qsTr("Only from the desktop to apps"), value: "to_apps" },
+                { text: qsTr("Only from apps to the desktop"), value: "from_apps" },
+                { text: qsTr("Never"), value: "off" }
+            ]
+        }
+    }
+    FormCard.FormSectionText {
+        text: qsTr("An app gets what you copied on the desktop as soon as you use its window, also if it's a password.")
+    }
+
     FixedNote {
-        keys: ["network.internet", "devices.camera", "devices.microphone", "devices.location"]
+        keys: ["sharing.clipboard", "network.internet", "devices.camera", "devices.microphone", "devices.location"]
     }
 }

@@ -6,8 +6,8 @@
 #   apklander-setup cores NUMBER   Limit Android to so many CPU cores until it stops. 0 means all of them
 #
 # "install" and "remove" only change these, and only if needed:
-#   - files in /var/lib/waydroid/overlay/system, which Waydroid shows inside Android. It keeps a list of its files
-#     in /var/lib/waydroid/apklander-files
+#   - files in /var/lib/waydroid/overlay, which Waydroid shows inside Android. It keeps a list of its files in
+#     /var/lib/waydroid/apklander-files
 #   - with an ARM translator, the lines about ARM in /var/lib/waydroid/waydroid.cfg. Waydroid then has to apply
 #     them, which "waydroid upgrade --offline" does. That stops Android if it's running
 #
@@ -20,7 +20,7 @@ set -euo pipefail
 umask 022
 
 waydroid=/var/lib/waydroid
-overlay=$waydroid/overlay/system
+overlay=$waydroid/overlay
 list=$waydroid/apklander-files
 config=$waydroid/waydroid.cfg
 
@@ -46,10 +46,19 @@ usage() {
   exit "$1"
 }
 
+# Paths are inside Android's /system, except for those that start with "vendor/".
+find_target() { # $1: path. Sets "folder" and "target"
+  case $1 in
+  vendor/*) folder=$overlay/vendor target=$overlay/$1 ;;
+  *) folder=$overlay/system target=$overlay/system/$1 ;;
+  esac
+}
+
 # Files are replaced in one step, because Android may be using the old ones.
 files=()
-put() { # $1: mode, $2: source, $3: path inside Android's /system
-  local target=$overlay/$3
+put() { # $1: mode, $2: source, $3: path
+  local folder target
+  find_target "$3"
   files+=("$3")
   if [ -L "$target" ] || ! cmp -s "$2" "$target"; then
     mkdir -p "${target%/*}"
@@ -57,23 +66,27 @@ put() { # $1: mode, $2: source, $3: path inside Android's /system
     mv -T "$target.new" "$target"
   fi
 }
-put_link() { # $1: where it leads, $2: path inside Android's /system
+put_link() { # $1: where it leads, $2: path
+  local folder target
+  find_target "$2"
   files+=("$2")
-  if [ "$(readlink "$overlay/$2")" != "$1" ]; then
-    mkdir -p "$overlay/$(dirname "$2")"
-    ln -s "$1" "$overlay/$2.new"
-    mv -T "$overlay/$2.new" "$overlay/$2"
+  if [ "$(readlink "$target")" != "$1" ]; then
+    mkdir -p "${target%/*}"
+    ln -s "$1" "$target.new"
+    mv -T "$target.new" "$target"
   fi
 }
 
 # Removes files from an earlier install that "put" wasn't called for, and folders that are empty now.
 finish_files() {
-  local file
+  local file folder target
   if [ -e "$list" ]; then
     while IFS= read -r file; do
       case /$file/ in */../* | //*) fail "$list has a strange line: $file" ;; esac
-      rm -f "${overlay:?}/$file"
-      (cd "$overlay" 2>/dev/null && rmdir -p --ignore-fail-on-non-empty "$(dirname "$file")" 2>/dev/null) || true
+      find_target "$file"
+      rm -f "$target"
+      file=${target#"$folder/"}
+      (cd "$folder" 2>/dev/null && rmdir -p --ignore-fail-on-non-empty "$(dirname "$file")" 2>/dev/null) || true
     done < <(comm -23 <(sort "$list") <(printf '%s\n' "${files[@]}" | sort))
   fi
   if [ ${#files[@]} = 0 ]; then
@@ -220,6 +233,7 @@ if [ "$command" = install ]; then
   put 644 "$bridge/keyboard.apk" app/ApklanderKeyboard/ApklanderKeyboard.apk
   put 644 "$bridge/apklander.rc" etc/init/apklander.rc
   put 644 "$bridge/google-id.sh" etc/apklander/google-id.sh
+  put 644 "$bridge/vintf.xml" vendor/etc/vintf/manifest/apklander.xml
   [ -z "$translator" ] || put_translator "$translator"
 fi
 finish_files

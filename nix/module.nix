@@ -130,6 +130,12 @@ in
             camera = setting types.bool "Whether apps can use the camera.";
             location = setting types.bool "Whether apps can ask for the location.";
           };
+          sharing.clipboard = setting (types.enum [
+            "both"
+            "to_apps"
+            "from_apps"
+            "off"
+          ]) "Which way copied text is shared between the desktop and apps.";
           network.internet = setting types.bool "Whether apps can use the network.";
           performance.cores = setting (types.either (types.enum [ "all" ]) types.ints.positive) ''
             How many CPU cores Android may use, or `all`.

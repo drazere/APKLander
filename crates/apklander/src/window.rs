@@ -84,6 +84,17 @@ pub enum Event {
         x: f32,
         y: f32,
     },
+    /// What is on the desktop's clipboard, or `None` if nothing is. Not sent for what came from `copy`, and only while
+    /// one of the windows has the focus. It can be sent again without a change.
+    ClipboardChanged(Option<Clip>),
+}
+
+/// Text on the clipboard.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Clip {
+    pub text: String,
+    /// It's a password, for example. Android then hides it where it would show what was copied.
+    pub secret: bool,
 }
 
 /// What a key means with the desktop's keyboard layout.
@@ -131,6 +142,12 @@ pub trait Backend {
 
     /// Makes a buffer known. The backend can forget buffers whose size differs from the newest one.
     fn add_buffer(&mut self, window: WindowId, id: BufferId, buffer: Buffer);
+
+    /// Whether to send `ClipboardChanged`. Without that, nothing on the clipboard is read.
+    fn watch_clipboard(&mut self, on: bool);
+
+    /// Puts text on the desktop's clipboard. That only works while one of the windows has the focus.
+    fn copy(&mut self, clip: Clip);
 
     /// Shows a known buffer. `BufferReleased` follows when it's no longer needed.
     fn show(&mut self, window: WindowId, buffer: BufferId);
