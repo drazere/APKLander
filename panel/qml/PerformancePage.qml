@@ -10,6 +10,8 @@ import io.github.drazere.apklander
 FormCard.FormCardPage {
     id: page
 
+    readonly property bool staysAwake: Daemon.settings["hibernation.after"] === "never"
+
     title: qsTr("Performance")
 
     function gigabytes(bytes: real): string {
@@ -28,7 +30,7 @@ FormCard.FormCardPage {
     }
 
     function times(minutes: var): var {
-        return minutes.map(value => ({ text: afterMinutes(value), value })).concat({ text: qsTr("Never"), value: "never" });
+        return minutes.map(value => ({ text: afterMinutes(value), value }));
     }
 
     Timer {
@@ -93,18 +95,21 @@ FormCard.FormCardPage {
             text: qsTr("Move Android's memory to swap")
             key: "hibernation.after"
             describe: page.afterMinutes
-            choices: page.times([5, 10, 30, 60])
+            choices: page.times([5, 10, 30, 60]).concat({ text: qsTr("Never, keep Android awake"), value: "never" })
         }
         FormCard.FormDelegateSeparator {}
         SettingChoice {
             text: qsTr("Stop Android")
             key: "hibernation.stop_after"
+            enabled: Daemon.state === Daemon.Running && !Daemon.fixed.includes(key) && !page.staysAwake
             describe: page.afterMinutes
-            choices: page.times([30, 60, 180, 480])
+            choices: page.times([30, 60, 180, 480]).concat({ text: qsTr("Never"), value: "never" })
         }
     }
     FormCard.FormSectionText {
-        text: qsTr("Android is paused while no app is open or doing something, but it still takes up memory. Moving that to swap makes room for other programs, and the next app takes about a second longer to open. Stopping Android frees everything, but the next app then has to wait until Android has started.")
+        text: page.staysAwake
+            ? qsTr("Android stays awake without an open app, so messages arrive at any time. This takes more memory and battery.")
+            : qsTr("Android sleeps while no app is open, so messages only arrive once you open one. To get them at any time, choose Never. While it sleeps, it still takes up memory. Moving that to swap makes room for other programs, and the next app takes about a second longer to open. Stopping Android frees everything, but the next app then has to wait until Android has started.")
     }
     FixedNote {
         keys: ["performance.cores", "hibernation.after", "hibernation.stop_after"]

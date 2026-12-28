@@ -6,7 +6,7 @@ import android.system.OsConstants
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-internal const val PROTOCOL_VERSION = 9
+internal const val PROTOCOL_VERSION = 10
 
 /** Sends messages to the daemon. See docs/protocol.md. Only used from the main thread. */
 internal class Connection(private val fd: Int) {
@@ -48,8 +48,7 @@ internal class Connection(private val fd: Int) {
     fun described(request: Int, file: AppFile) = send(10, file.icon) {
         putInt(request).putInt(if (file.isArm) 1 else 0).putInt(file.installed.ordinal)
         for (text in listOf(file.packageName, file.version)) {
-            val bytes = text.toByteArray().let { it.copyOf(minOf(it.size, MAX_TEXT)) }
-            putInt(bytes.size).put(bytes)
+            putShortText(text)
         }
         putText(file.label)
     }
@@ -63,11 +62,31 @@ internal class Connection(private val fd: Int) {
         putInt(if (text == null) 2 else if (isSecret) 1 else 0)
     }
 
+    /** [isQuiet] is for changes that nobody has to look at right away. */
+    fun notification(id: Int, isQuiet: Boolean, content: DesktopNotification) = send(14, content.picture?.pixels) {
+        putInt(id).putInt(if (isQuiet) 1 else 0).putInt(content.kind.ordinal).putInt(content.urgency.ordinal)
+        putInt(content.click.ordinal).putInt(content.picture?.width ?: 0).putInt(content.picture?.height ?: 0)
+        putInt(content.buttons.size)
+        for (button in content.buttons) {
+            putInt(button.effect.ordinal)
+            putShortText(button.label)
+        }
+        for (text in listOf(content.packageName, content.appName, content.title)) putShortText(text)
+        putText(content.text)
+    }
+
+    fun notificationGone(id: Int) = send(15) { putInt(id) }
+
     private fun send(type: Int, file: ByteArray? = null, fields: ByteBuffer.() -> Unit) {
         buffer.clear()
         buffer.putInt(type).fields()
         val length = buffer.position()
         report(if (file == null) Native.send(fd, buffer, length) else Native.sendWithFile(fd, buffer, length, file))
+    }
+
+    private fun ByteBuffer.putShortText(text: String) {
+        val bytes = text.toByteArray().let { it.copyOf(minOf(it.size, MAX_TEXT)) }
+        putInt(bytes.size).put(bytes)
     }
 
     private fun ByteBuffer.putText(text: String) {

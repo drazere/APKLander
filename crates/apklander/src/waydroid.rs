@@ -69,8 +69,8 @@ pub fn data_home() -> Result<PathBuf> {
 /// Starts Android. The thread ends when Waydroid's own process for this does, which is when Android stops.
 pub fn start() -> Result<JoinHandle<()>> {
     let mut session = process::Command::new("waydroid");
-    if let Err(error) = replace_clipboard(&mut session) {
-        eprintln!("apklander: can't turn off Waydroid's clipboard: {error}");
+    if let Err(error) = replace_helpers(&mut session) {
+        eprintln!("apklander: can't turn off Waydroid's clipboard and notifications: {error}");
     }
     let mut session = session
         .args(["session", "start"])
@@ -80,13 +80,24 @@ pub fn start() -> Result<JoinHandle<()>> {
     Ok(thread::spawn(move || drop(session.wait())))
 }
 
-/// Waydroid gives Android the clipboard whenever anything in it asks, and has no setting for that. It does without if
-/// it can't load the library for it.
-fn replace_clipboard(waydroid: &mut process::Command) -> Result<()> {
+const HELPERS: &str = "\
+try:
+    from tools.services import notification_manager
+    notification_manager.start = lambda *args: None
+    notification_manager.stop = lambda *args: None
+except Exception as error:
+    print(\"apklander: can't turn off Waydroid's notifications:\", error)
+raise ImportError('APKLander shares the clipboard itself')
+";
+
+/// Waydroid gives Android the clipboard whenever anything in it asks, and shows notifications that can't open our
+/// windows. It has no setting for either. It does without the clipboard if it can't load the library for it, and loads
+/// that before it starts anything.
+fn replace_helpers(waydroid: &mut process::Command) -> Result<()> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR isn't set")?;
     let folder = Path::new(&runtime).join("apklander/python");
     fs::create_dir_all(&folder)?;
-    fs::write(folder.join("pyclip.py"), "raise ImportError('APKLander shares the clipboard itself')\n")?;
+    fs::write(folder.join("pyclip.py"), HELPERS)?;
     let mut paths = folder.into_os_string();
     if let Some(others) = std::env::var_os("PYTHONPATH").filter(|others| !others.is_empty()) {
         paths.push(":");

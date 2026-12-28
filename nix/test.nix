@@ -51,7 +51,13 @@ testers.runNixOSTest {
       # Waydroid uses these instead of downloading any.
       environment.etc."waydroid-extra/images".source = android;
       environment.etc."test-apps".source = testApps;
-      environment.systemPackages = [ pkgs.glib ];
+      environment.systemPackages = [
+        pkgs.glib
+        pkgs.mako
+      ];
+      # Shows notifications.
+      services.dbus.packages = [ pkgs.mako ];
+      systemd.packages = [ pkgs.mako ];
       # A real download takes longer than logging in.
       systemd.services.apklander-download.preStart = "until [ -e /run/download-android ]; do sleep 0.2; done";
 
@@ -94,6 +100,7 @@ testers.runNixOSTest {
 
   testScript = ''
     import json
+    import time
 
     RUNTIME = "/run/user/$(id -u)"
     USER = f"XDG_RUNTIME_DIR={RUNTIME} DBUS_SESSION_BUS_ADDRESS=unix:path={RUNTIME}/bus"
@@ -122,6 +129,8 @@ testers.runNixOSTest {
 
 
     machine.wait_until_succeeds(alice("systemctl --user is-active graphical-session.target"), timeout=120)
+    # Waydroid would show notifications by itself if this is there before Android.
+    machine.wait_until_succeeds(alice("makoctl list"), timeout=30)
 
     with subtest("Android starts by itself after its download"):
         machine.wait_until_succeeds(alice("apklander status") + " 2>&1 | grep \"isn't downloaded yet\"", timeout=60)
@@ -212,6 +221,55 @@ testers.runNixOSTest {
         expected = {"arm": "arm64-v8a", "arm32": "armeabi-v7a", "xapk": "arm64-v8a", "apks": "x86_64"}
         assert found == expected, found
 
+    chat = f"{TEST_APP}.apks"
+
+
+    def message(title):
+        machine.succeed(f"{ANDROID} am broadcast -n {chat}/{TEST_APP}.Chat --es title {title} --es text 'Hi & <b>bye</b>'")
+
+
+    def notifications():
+        return machine.succeed(alice("makoctl list"))
+
+
+    def happens(what, text):
+        machine.wait_until_succeeds(f"{ANDROID} logcat -d -s {what} | grep '{text}'", timeout=30)
+
+
+    with subtest("Notifications arrive on the desktop, and clicks in the app"):
+        machine.succeed(f"{ANDROID} pm grant {chat} android.permission.POST_NOTIFICATIONS")
+        assert "waydroidnotifications" not in machine.succeed(f"{ANDROID} service list </dev/null")
+        message("Ada")
+        machine.wait_until_succeeds(alice("makoctl list") + " | grep Ada", timeout=30)
+        shown = notifications()
+        assert shown.count("Notification ") == 1 and "App name: More parts test" in shown, shown
+        assert "Hi &amp; &lt;b&gt;bye" in machine.succeed(alice("makoctl list -j"))
+        machine.succeed(alice("makoctl invoke 2"))
+        happens("apklander-test", "read Ada")
+        machine.wait_until_fails(alice("makoctl list") + " | grep Ada", timeout=30)
+
+        message("Bob")
+        machine.wait_until_succeeds(alice("makoctl list") + " | grep Bob", timeout=30)
+        in_android = f"{ANDROID} dumpsys notification --noredact | grep 'NotificationRecord.*pkg={chat}'"
+        machine.succeed(in_android, alice("makoctl dismiss"))
+        machine.wait_until_fails(in_android, timeout=30)
+
+        # The window closes at once without a GPU, but the right screen still opens in it.
+        message("Cy")
+        machine.wait_until_succeeds(alice("makoctl list") + " | grep Cy", timeout=30)
+        machine.succeed(alice("makoctl invoke"))
+        happens("ActivityTaskManager", "START u0 {act=Cy .*test.Main")
+        machine.fail(f"{ANDROID} logcat -d -s ActivityTaskManager | grep 'Abort background activity'")
+
+    with subtest("Notifications can be turned off for one app"):
+        machine.succeed(alice(f"apklander config apps.{chat}.notifications off"))
+        time.sleep(2)
+        message("Di")
+        time.sleep(2)
+        assert "Di" not in notifications(), notifications()
+        machine.fail(in_android)
+        machine.succeed(alice(f"apklander config apps.{chat}.notifications on"))
+
     with subtest("App files open in the settings panel"):
         for file in ["arm.apk", "parts.xapk", "parts.apks"]:
             info = machine.succeed(f"gio info -a standard::content-type /etc/test-apps/{file}")
@@ -247,6 +305,13 @@ testers.runNixOSTest {
         machine.succeed(f"grep NoDisplay=true {calculator}")
         machine.succeed(alice("apklander config appearance.system_apps on"))
         machine.wait_until_succeeds(f"grep NoDisplay=false {calculator}", timeout=10)
+
+    with subtest("Android can stay awake while no app is open"):
+        machine.succeed(f"{ANDROID} settings put system screen_off_timeout 10000", alice("apklander config hibernation.after never"))
+        time.sleep(20)
+        machine.succeed(f"grep -x 'frozen 0' {GROUP}/cgroup.events")
+        machine.succeed(alice("apklander config hibernation.after 10"))
+        machine.wait_until_succeeds(f"grep -x 'frozen 1' {GROUP}/cgroup.events", timeout=30)
 
     with subtest("Android hibernates while no app is open"):
         machine.succeed(alice("apklander config hibernation.stop_after 2"), alice("apklander config hibernation.after 1"))

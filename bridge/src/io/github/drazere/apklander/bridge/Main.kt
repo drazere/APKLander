@@ -47,8 +47,13 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
     /** For slow work. One thread, so that everything happens in the order it was asked for. */
     private val worker = Executors.newSingleThreadExecutor()
     private val clipboard = Clipboard(system.clipboard(handler)) { text, isSecret -> connection?.copied(text, isSecret) }
-    private val settings =
-        Settings(system, { isShared -> handler.post { clipboard.isShared = isShared } }) { handler.post(listApps) }
+    private val notifications = Notifications(
+        system, handler, { id, isQuiet, content -> connection?.notification(id, isQuiet, content) }, { connection?.notificationGone(it) },
+    )
+    private val settings = Settings(system, { name, value -> handler.post { set(name, value) } }) { handler.post(listApps) }
+
+    /** Also while no app is open, so that messages arrive. */
+    private var staysAwake = false
 
     /** Installing can take minutes, and nothing else should wait for that. */
     private val installer = Executors.newSingleThreadExecutor()
@@ -65,12 +70,30 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
         }
     }
 
+    /** The settings that aren't Android's, but ours. */
+    private fun set(name: String, value: String) {
+        val on = value == "true"
+        when (name) {
+            "clipboard" -> clipboard.isShared = on
+            "notifications" -> notifications.isOn = on
+            "notification_sounds" -> notifications.hasSound = on
+            "muted_apps" -> notifications.mutedApps = value.split(' ').toSet()
+            "stay_awake" -> {
+                staysAwake = on
+                if (on) system.keepScreenOn(true) else allowSleep()
+            }
+        }
+    }
+
     /** Runs on the connection's own thread until the daemon disconnects. */
     fun serve(fd: Int) {
         log("daemon connected")
         handler.post {
             connection = Connection(fd).also { it.hello() }
-            worker.execute { settings.useKeyboard()?.let { log("can't use APKLander's keyboard: $it") } }
+            worker.execute {
+                settings.useKeyboard()?.let { log("can't use APKLander's keyboard: $it") }
+                system.becomeCompanion()
+            }
             listApps.run()
         }
         val packet = ByteBuffer.allocateDirect(65536)
@@ -95,6 +118,8 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
         handler.post {
             windows.keys.toList().forEach(::close)
             connection = null
+            notifications.isOn = false
+            set("stay_awake", "false")
             Native.close(fd)
         }
     }
@@ -162,6 +187,12 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
                     error
                 }
             }
+            19 -> {
+                val (notification, button, window) = List(3) { message.int }
+                val error = attempt { notifications.click(notification, button, message.text(), windows[window]?.displayId) }
+                return connection.done(id, error)
+            }
+            20 -> return notifications.dismiss(id)
             15 -> return worker.execute {
                 var number: String? = null
                 val error = attempt {
@@ -232,7 +263,7 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
     private fun ByteBuffer.text(length: Int = remaining()) = String(ByteArray(length).also { get(it) })
 
     private fun open(connection: Connection, id: Int, message: ByteBuffer) {
-        val (width, height, dpi) = List(3) { message.int }
+        val (width, height, dpi, notification, button) = List(5) { message.int }
         val packageName = message.text()
         val label = try {
             system.label(packageName)
@@ -244,8 +275,13 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
         val window = AppWindow(id, connection, system, handler, width, height, dpi)
         windows[id] = window
         connection.opened(id, window.displayId, label)
+        val clickError = if (notification == 0) null else attempt { notifications.click(notification, button, "", window.displayId) }
+        if (clickError != null) log("a click on a notification did nothing: $clickError")
         thread {
-            val error = system.launch(packageName, window.displayId)
+            // Not every notification still leads somewhere.
+            val hasOpened = notification != 0 && clickError == null && system.waitForTask(window.displayId)
+            if (window.isClosed) return@thread
+            val error = if (hasOpened) null else system.launch(packageName, window.displayId)
             handler.post {
                 if (windows[id] !== window) return@post
                 if (error == null) {
@@ -278,7 +314,7 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
     }
 
     private fun allowSleep() {
-        if (windows.isEmpty() && filesInWork == 0) system.keepScreenOn(false)
+        if (windows.isEmpty() && filesInWork == 0 && !staysAwake) system.keepScreenOn(false)
     }
 
     private companion object {

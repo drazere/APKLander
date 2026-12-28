@@ -20,15 +20,17 @@ What works, on Wayland desktops with Waydroid 1.6:
   Android can be there too. Waydroid's own entries for apps are hidden, because they open Android's whole screen. To get
   one back, set `NoDisplay=false` in `~/.local/share/applications/waydroid.NAME.desktop`
 - Apps follow the desktop's dark mode and this computer's time zone
+- Notifications of apps show up like those of other programs. A click opens the right chat or email, buttons work, and
+  on desktops that can do that, you can reply right there. They can be turned off for one app or for all of them
 - The internet can be turned off for one app or for all of them
 - The camera, microphone and location can be turned off for all apps
 - The number of CPU cores Android may use can be limited, and the panel shows how many it's using
 - Android hibernates: after 10 minutes without an app, its memory moves to swap. It can also stop completely after some
-  time. Both times can be changed
+  time. Both times can be changed, or Android can stay awake, so that messages also arrive while no app is open
 - A settings panel for all of that, which can also stop, reset and uninstall apps
 - Android starts at login, or when it's first needed
 
-What doesn't yet: notifications, and title bars on GNOME.
+What doesn't yet: title bars on GNOME.
 
 ## Installing apps
 
@@ -110,8 +112,9 @@ Then turn it on. This also sets up Waydroid and downloads Android if that wasn't
       appearance.dark_mode = "on";
       devices.location = false;
       performance.cores = 4;
-      hibernation.after = 5;      # minutes without an app until Android's memory moves to swap, or "never"
+      hibernation.after = "never"; # keep Android awake for messages. Or minutes until its memory moves to swap
       apps."org.videolan.vlc".internet = false;
+      apps."com.example.game".notifications = false;
     };
   };
 }
@@ -174,11 +177,12 @@ camera = false
 cores = 4
 
 [hibernation]
-after = 10                  # minutes without an app until Android's memory moves to swap
+after = 10                  # minutes without an app until Android's memory moves to swap. "never" keeps it awake
 stop_after = "never"        # or minutes until Android stops completely
 
 [apps."org.videolan.vlc"]
 internet = false
+notifications = false
 ```
 
 Settings in `/etc/apklander/config.toml` apply to everyone on the computer and can't be changed by them.

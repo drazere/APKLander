@@ -83,6 +83,12 @@ pub const SETTINGS: &[Setting] = &[
         help: "Which way copied text is shared between the desktop and apps",
     },
     Setting {
+        key: NOTIFICATIONS,
+        kind: Kind::Switch,
+        default: ON,
+        help: "Show the notifications of apps on the desktop",
+    },
+    Setting {
         key: RIGHT_CLICK,
         kind: Kind::Choice(&["hold", "mouse"]),
         default: Value::Text(Cow::Borrowed("hold")),
@@ -112,13 +118,13 @@ pub const SETTINGS: &[Setting] = &[
         key: HIBERNATE_AFTER,
         kind: MINUTES,
         default: Value::Number(10.0),
-        help: "Minutes without an app until Android's memory moves to swap",
+        help: "Minutes without an app until Android's memory moves to swap. \"never\" keeps Android awake",
     },
     Setting {
         key: STOP_AFTER,
         kind: MINUTES,
         default: Value::Text(Cow::Borrowed("never")),
-        help: "Minutes without an app until Android stops",
+        help: "Minutes without an app until Android stops, unless it's kept awake",
     },
 ];
 
@@ -129,12 +135,20 @@ pub const CORES: &str = "performance.cores";
 pub const HIBERNATE_AFTER: &str = "hibernation.after";
 pub const STOP_AFTER: &str = "hibernation.stop_after";
 pub const CLIPBOARD: &str = "sharing.clipboard";
+pub const NOTIFICATIONS: &str = "sharing.notifications";
 pub const RIGHT_CLICK: &str = "input.right_click";
 pub const SYSTEM_APPS: &str = "appearance.system_apps";
 
 /// Settings of a single app, in `[apps."package.name"]`.
-pub const APP_SETTINGS: &[Setting] =
-    &[Setting { key: "internet", kind: Kind::Switch, default: ON, help: "Let this app use the network" }];
+pub const APP_SETTINGS: &[Setting] = &[
+    Setting { key: "internet", kind: Kind::Switch, default: ON, help: "Let this app use the network" },
+    Setting {
+        key: "notifications",
+        kind: Kind::Switch,
+        default: ON,
+        help: "Let this app send notifications",
+    },
+];
 
 /// Settings in this file apply to everyone on this computer and can't be changed by them. Same format.
 pub const FIXED: &str = "/etc/apklander/config.toml";

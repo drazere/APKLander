@@ -17,6 +17,7 @@ FormCard.FormCardPage {
     property string name: ""
     readonly property bool allOffline: Daemon.settings["network.internet"] === false
     readonly property string internetKey: "apps." + packageName + ".internet"
+    readonly property string notificationsKey: "apps." + packageName + ".notifications"
     /// What kind of processor the app is made for, by Android's name for it.
     readonly property var processors: ({
         "x86_64": qsTr("x86, 64-bit. Runs directly on this computer"),
@@ -85,6 +86,14 @@ FormCard.FormCardPage {
         }
         FormCard.FormDelegateSeparator {}
         LiveSwitch {
+            text: qsTr("Notifications")
+            description: Daemon.settings["sharing.notifications"] === false ? qsTr("Off for all apps, see Privacy") : ""
+            enabled: page.app && Daemon.settings["sharing.notifications"] !== false && !Daemon.fixed.includes(page.notificationsKey)
+            current: page.app?.notifications ?? false
+            onChangeRequested: on => Daemon.set(page.notificationsKey, on)
+        }
+        FormCard.FormDelegateSeparator {}
+        LiveSwitch {
             text: qsTr("Show in the app menu")
             enabled: page.app
             current: page.app?.shown ?? false
@@ -92,7 +101,7 @@ FormCard.FormCardPage {
         }
     }
     FixedNote {
-        keys: [page.internetKey]
+        keys: [page.internetKey, page.notificationsKey]
     }
 
     FormCard.FormCard {

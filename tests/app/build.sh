@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Builds small apps for testing how APKLander installs apps, into $OUT/test-apps. Run inside the "android" dev shell.
+# They can also pretend to be a chat app, see Chat.java.
 #
 #   arm.apk          Only for 64-bit ARM
 #   arm-update.apk   A newer version of it
@@ -36,7 +37,7 @@ for name in ours foreign; do
     -validity 36500 -dname "CN=$name" 2>/dev/null &
 done
 mkdir "$work/classes" "$work/dex"
-javac --release 11 -Xlint:-options -cp "$sdk" -d "$work/classes" Main.java
+javac --release 11 -Xlint:-options -cp "$sdk" -d "$work/classes" Main.java Chat.java
 java -cp "$tools/lib/d8.jar" com.android.tools.r8.D8 --min-api 26 --lib "$sdk" --output "$work/dex" \
   "$work"/classes/io/github/drazere/apklander/test/*.class
 wait_for_all

@@ -2,14 +2,18 @@
 package io.github.drazere.apklander.bridge
 
 import android.annotation.SuppressLint
+import android.app.ActivityOptions
 import android.app.Application
 import android.app.ITaskStackListener
 import android.app.Instrumentation
+import android.app.PendingIntent
 import android.app.TaskStackListener
 import android.content.AttributionSource
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
@@ -22,6 +26,7 @@ import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.Icon
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.net.ConnectivityManager
@@ -30,6 +35,7 @@ import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.os.UserHandle
+import android.service.notification.NotificationListenerService
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.InputEvent
@@ -102,12 +108,56 @@ internal class AndroidSystem {
     private val screenOn = context.getSystemService(PowerManager::class.java)
         // Otherwise the wake lock names the package "android", which isn't ours.
         .also { PowerManager::class.java.getDeclaredField("mContext").apply { isAccessible = true }.set(it, context) }
-        .newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "apklander:window")
+        // Waydroid only freezes Android at the moment when the time without input is over. Without the flag, that has
+        // passed already if nobody touched the last app for a while.
+        .newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK or PowerManager.ON_AFTER_RELEASE, "apklander:window")
         .apply { setReferenceCounted(false) }
 
     fun clipboard(handler: Handler): ClipboardManager =
         ClipboardManager::class.java.getDeclaredConstructor(Context::class.java, Handler::class.java)
             .apply { isAccessible = true }.newInstance(context, handler)
+
+    /**
+     * Lets us open the screens that notifications lead to. Android only allows that to its own notification shade, to
+     * apps that are visible, and to those that belong to a companion device, like a watch.
+     */
+    fun becomeCompanion() {
+        val isOne = { SHELL_PACKAGE in Command("cmd", "companiondevice", "list", "0").finish().output }
+        if (isOne()) return
+        // This reports an error, because Android then also wants to give us more access to the network, which isn't
+        // possible for our user. Android remembers the device anyway.
+        run("cmd", "companiondevice", "associate", "0", SHELL_PACKAGE, NO_DEVICE)
+        if (!isOne()) log("clicks on notifications can't open the right screen")
+    }
+
+    /** The listener is called on the main thread. */
+    fun listen(listener: NotificationListenerService) {
+        NotificationListenerService::class.java
+            .getMethod("registerAsSystemService", Context::class.java, ComponentName::class.java, int)
+            .invoke(listener, context, ComponentName(SHELL_PACKAGE, "apklander"), 0)
+    }
+
+    fun picture(icon: Icon, size: Int): Picture? {
+        val drawable = icon.loadDrawable(context) ?: return null
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        drawable.setBounds(0, 0, size, size)
+        drawable.draw(Canvas(bitmap))
+        val colors = IntArray(size * size).also { bitmap.getPixels(it, 0, size, 0, 0, size, size) }
+        val pixels = ByteArray(colors.size * 4)
+        colors.forEachIndexed { i, color ->
+            pixels[4 * i] = (color shr 16).toByte()
+            pixels[4 * i + 1] = (color shr 8).toByte()
+            pixels[4 * i + 2] = color.toByte()
+            pixels[4 * i + 3] = (color ushr 24).toByte()
+        }
+        return Picture(size, size, pixels)
+    }
+
+    /** If it opens a screen, that is on the display. */
+    fun send(intent: PendingIntent, extra: Intent?, display: Int?) {
+        val options = display?.let { ActivityOptions.makeBasic().setLaunchDisplayId(it).toBundle() }
+        intent.send(context, 0, extra, null, null, null, options)
+    }
 
     /** Unlike getSystemService(), which would claim that we are the package "android". */
     private fun <T> create(manager: Class<T>): T =
@@ -325,6 +375,15 @@ internal class AndroidSystem {
     fun tasks(display: Int): List<Int> =
         (rootTasksOnDisplay.invoke(taskManager, display) as List<*>).map { it!!.javaClass.getField("taskId").getInt(it) }
 
+    /** Returns whether an app has opened a screen on the display soon. */
+    fun waitForTask(display: Int): Boolean {
+        repeat(20) {
+            if (tasks(display).isNotEmpty()) return true
+            Thread.sleep(50)
+        }
+        return false
+    }
+
     /** Android sends keys to one display at a time. This makes it the given one. */
     fun focus(display: Int) {
         tasks(display).firstOrNull()?.let { setFocusedTask.invoke(taskManager, it) }
@@ -375,6 +434,7 @@ internal class AndroidSystem {
         const val ANDROID_XML = "http://schemas.android.com/apk/res/android"
         const val SHELL_PACKAGE = "com.android.shell"
         const val SHELL_UID = 2000
+        const val NO_DEVICE = "02:00:00:00:00:00" // The address of a device that doesn't exist.
         const val INJECT_ASYNC = 0
         const val NANOS_PER_MS = 1_000_000L
         const val ICON_SIZE = 192 // What apps draw their icons for on the sharpest screens.

@@ -137,16 +137,19 @@ in
             "from_apps"
             "off"
           ]) "Which way copied text is shared between the desktop and apps.";
+          sharing.notifications = setting types.bool "Whether the desktop shows the notifications of apps.";
           network.internet = setting types.bool "Whether apps can use the network.";
           performance.cores = setting (types.either (types.enum [ "all" ]) types.ints.positive) ''
             How many CPU cores Android may use, or `all`.
           '';
           hibernation = {
             after = setting minutes ''
-              After how many minutes without an app Android's memory moves to swap, or `never`.
+              After how many minutes without an app Android's memory moves to swap. With `never`, Android stays
+              awake without an app, so that messages arrive at any time.
             '';
             stop_after = setting minutes ''
-              After how many minutes without an app Android stops, or `never`. The next app starts it again.
+              After how many minutes without an app Android stops, or `never`. The next app starts it again. This
+              only matters if `after` isn't `never`.
             '';
           };
           apps = mkOption {
@@ -154,7 +157,10 @@ in
             description = "Settings of single apps, by package name.";
             type = types.attrsOf (
               types.submodule {
-                options.internet = setting types.bool "Whether this app can use the network.";
+                options = {
+                  internet = setting types.bool "Whether this app can use the network.";
+                  notifications = setting types.bool "Whether this app can send notifications.";
+                };
               }
             );
           };

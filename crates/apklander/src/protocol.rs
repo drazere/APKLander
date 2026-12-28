@@ -5,10 +5,11 @@ use std::os::fd::OwnedFd;
 
 use crate::{
     Result,
+    notifications::{Effect, Kind, Notification, Picture, Urgency},
     window::{Buffer, BufferId, KeyAction, Plane, TouchPhase, WindowId},
 };
 
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 
 /// A generous limit for one message. File descriptors don't count.
 pub const MAX_MESSAGE: usize = 4096;
@@ -81,6 +82,8 @@ pub enum ToBridge<'a> {
     Open {
         window: WindowId,
         size: DisplaySize,
+        /// The app opens as if this notification was clicked.
+        clicked: Option<Click>,
         package: &'a str,
     },
     Resize {
@@ -162,6 +165,25 @@ pub enum ToBridge<'a> {
     GoogleId {
         request: RequestId,
     },
+    /// If it opens a screen, that is in the window.
+    Click {
+        request: RequestId,
+        click: Click,
+        window: Option<WindowId>,
+        /// Empty unless the button takes one.
+        reply: &'a str,
+    },
+    /// The user has dismissed a notification.
+    Dismiss {
+        notification: u32,
+    },
+}
+
+/// A click on a notification. Its buttons count from 1, and 0 is the notification itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Click {
+    pub notification: u32,
+    pub button: u32,
 }
 
 /// What an app file contains. All of it comes from the file, so none of it is trusted.
@@ -233,6 +255,11 @@ pub enum FromBridge {
         percent: u32,
     },
     Google(Google),
+    Notification(Notification),
+    /// The app has removed it, or it was clicked.
+    NotificationGone {
+        id: u32,
+    },
     /// Something was copied in Android. `None` if its clipboard was cleared.
     Copied(Option<Copied>),
 }
@@ -249,7 +276,10 @@ impl ToBridge<'_> {
         let mut out = Writer(Vec::with_capacity(64));
         match *self {
             Self::Hello { version } => out.u32(1).u32(version),
-            Self::Open { window, size, package } => out.u32(2).u32(window).size(size).text(package),
+            Self::Open { window, size, clicked, package } => {
+                let Click { notification, button } = clicked.unwrap_or(Click { notification: 0, button: 0 });
+                out.u32(2).u32(window).size(size).u32(notification).u32(button).text(package)
+            }
             Self::Resize { window, size } => out.u32(3).u32(window).size(size),
             Self::Close { window } => out.u32(4).u32(window),
             Self::Release { window, buffer } => out.u32(5).u32(window).u64(buffer),
@@ -296,6 +326,10 @@ impl ToBridge<'_> {
                 out.u32(17).u32(window).u32(mouse.into()).u32(pressed.into()).f32(x).f32(y)
             }
             Self::Clipboard(clipboard) => out.u32(18).u32(clipboard as u32),
+            Self::Click { request, click: Click { notification, button }, window, reply } => {
+                out.u32(19).u32(request).u32(notification).u32(button).u32(window.unwrap_or(0)).text(reply)
+            }
+            Self::Dismiss { notification } => out.u32(20).u32(notification),
         };
         out.0
     }
@@ -370,6 +404,42 @@ impl FromBridge {
                     Some(Copied { text, secret: kind == 1 })
                 }
             }),
+            14 => {
+                let (id, quiet) = (data.u32()?, data.u32()? != 0);
+                let kind = match data.u32()? {
+                    1 => Kind::Message,
+                    2 => Kind::Email,
+                    3 => Kind::Call,
+                    _ => Kind::Other,
+                };
+                let urgency = match data.u32()? {
+                    0 => Urgency::Low,
+                    1 => Urgency::Normal,
+                    _ => Urgency::Critical,
+                };
+                let click = data.effect()?;
+                let (width, height) = (data.u32()?, data.u32()?);
+                let picture = fds.into_iter().next().map(|pixels| Picture { width, height, pixels });
+                let buttons = (0..data.u32()?)
+                    .map(|_| Ok((data.effect()?, data.text_with_length()?)))
+                    .collect::<Result<_>>()?;
+                let (package, app) = (data.text_with_length()?, data.text_with_length()?);
+                let (title, text) = (data.text_with_length()?, data.text());
+                Self::Notification(Notification {
+                    id,
+                    quiet,
+                    kind,
+                    urgency,
+                    click,
+                    buttons,
+                    package,
+                    app,
+                    title,
+                    text,
+                    picture,
+                })
+            }
+            15 => Self::NotificationGone { id: data.u32()? },
             other => return Err(format!("unknown message type {other} from the bridge").into()),
         })
     }
@@ -420,6 +490,15 @@ impl Reader<'_> {
         Ok(u64::from_le_bytes(self.bytes()?))
     }
 
+    fn effect(&mut self) -> Result<Effect> {
+        Ok(match self.u32()? {
+            1 => Effect::OpensScreen,
+            2 => Effect::InBackground,
+            3 => Effect::TakesReply,
+            _ => Effect::None,
+        })
+    }
+
     fn text(&mut self) -> String {
         String::from_utf8_lossy(std::mem::take(&mut self.0)).into_owned()
     }
@@ -447,9 +526,31 @@ mod tests {
     #[test]
     fn encodes_open() {
         let size = DisplaySize { width: 900, height: 1200, dpi: 240 };
-        let mut expected = words(&[2, 7, 900, 1200, 240]);
-        expected.extend(b"org.example");
-        assert_eq!(ToBridge::Open { window: 7, size, package: "org.example" }.encode(), expected);
+        let open = |clicked| ToBridge::Open { window: 7, size, clicked, package: "org.example" }.encode();
+        let expected = |click: [u32; 2]| {
+            [words(&[2, 7, 900, 1200, 240]), words(&click), b"org.example".to_vec()].concat()
+        };
+        assert_eq!(open(None), expected([0, 0]));
+        assert_eq!(open(Some(Click { notification: 5, button: 1 })), expected([5, 1]));
+    }
+
+    #[test]
+    fn decodes_a_notification() {
+        let text = |text: &str| [words(&[text.len() as u32]), text.as_bytes().to_vec()].concat();
+        let start = words(&[14, 5, 1, 1, 2, 1, 0, 0, 1, 3]);
+        let texts = [text("Reply"), text("org.example"), text("Chat"), text("Ada"), b"Hi".to_vec()].concat();
+        let FromBridge::Notification(new) = FromBridge::decode(&[start, texts].concat(), Vec::new()).unwrap()
+        else {
+            panic!("wrong message");
+        };
+        assert_eq!((new.id, new.quiet, new.kind, new.urgency), (5, true, Kind::Message, Urgency::Critical));
+        assert_eq!(
+            (new.click, new.buttons),
+            (Effect::OpensScreen, vec![(Effect::TakesReply, "Reply".into())])
+        );
+        assert_eq!((new.package, new.app), ("org.example".into(), "Chat".into()));
+        assert_eq!((new.title, new.text), ("Ada".into(), "Hi".into()));
+        assert!(new.picture.is_none());
     }
 
     #[test]

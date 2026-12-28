@@ -1,4 +1,4 @@
-# Bridge protocol, version 9
+# Bridge protocol, version 10
 
 How the daemon (Linux) and the bridge (Android) talk to each other.
 
@@ -15,7 +15,7 @@ How the daemon (Linux) and the bridge (Android) talk to each other.
 | Type | Message | Fields |
 |---|---|---|
 | 1 | Hello | `version: u32` |
-| 2 | Open an app | `window: u32, width: u32, height: u32, dpi: u32, package: str` |
+| 2 | Open an app | `window: u32, width: u32, height: u32, dpi: u32, notification: u32, button: u32, package: str`. With a notification, the app opens like after a click on it, see 19. Otherwise that's 0 |
 | 3 | Resize | `window: u32, width: u32, height: u32, dpi: u32` |
 | 4 | Close | `window: u32` |
 | 5 | Buffer is free again | `window: u32, buffer: u64` |
@@ -32,6 +32,8 @@ How the daemon (Linux) and the bridge (Android) talk to each other.
 | 16 | Type a character | `window: u32, character: u32`, a Unicode code point |
 | 17 | Right click | `window: u32, mouse: u32 (1 as the button of a mouse, 0 as a finger that is held down), pressed: u32, x: f32, y: f32` |
 | 18 | Something was copied on the desktop | `kind: u32 (0 text, 1 a secret such as a password, 2 nothing, because the clipboard was cleared)`. The text is attached as a file descriptor |
+| 19 | A notification was clicked | `request: u32, notification: u32, button: u32 (0 for the notification itself, or which of its buttons, from 1), window: u32 (where the screen opens, or 0), reply: str` |
+| 20 | A notification was dismissed | `notification: u32` |
 
 ## Bridge to daemon
 
@@ -50,12 +52,18 @@ How the daemon (Linux) and the bridge (Android) talk to each other.
 | 11 | Progress of an installation | `request: u32, percent: u32`, of copying the app to Android, or of downloading an extra |
 | 12 | Google's services | `kind: u32 (0 none, 1 microG, 2 Google's own)`. Sent before 8 |
 | 13 | An app copied something | Like 18 in the other direction. It's sent when the clipboard was cleared even if copied text isn't shared, because Android does that by itself after an hour |
+| 14 | New or changed notification | `notification: u32, quiet: u32 (1 if it isn't news), kind: u32 (0 other, 1 message, 2 email, 3 call), urgency: u32 (0 low, 1 normal, 2 critical), click: u32, width: u32, height: u32, buttons: u32`, then `click: u32, length: u32, label: str of that length` for each button, then package, name of the app and title, each as `length: u32, str of that length`, then `text: str`. `click` says what happens then: 0 nothing, 1 a screen opens, 2 something in the background, 3 the button takes a reply. If there is a picture, it's attached as a file descriptor, as RGBA without padding |
+| 15 | A notification is gone | `notification: u32`. Not sent if the daemon has dismissed it |
 
 The bridge sends the list of apps with a launcher icon after connecting, and again in full whenever it changes.
 
 Android only knows the US keyboard layout, so the daemon works out what each key means with the desktop's layout.
 Characters that are on a US keyboard are sent as the key presses that type them there, and all others with message 16.
 APKLander's keyboard app, which the bridge turns on the first time, types those.
+
+The bridge gives each notification a number. It leaves out those that Android has about itself, those that only say what
+an app is doing right now, and summaries of a group. Android only lets few programs open an app's screen from its
+notification, so the bridge registers itself as the app of a companion device, like a watch, which doesn't exist.
 
 An app file is an `.apk`, or a ZIP file with the parts of one app: `.xapk`, `.apks` or `.apkm`. The bridge answers with
 message 10, then 11 while it installs the app, and always ends with 9. It reads one file at a time.
@@ -66,10 +74,11 @@ need. It answers with 11 and ends with 9, after it has sent the changed list of 
 
 | Setting | Values |
 |---|---|
-| `dark_mode`, `icon_badge`, `microphone`, `camera`, `location`, `clipboard` (whether to send what apps copy) | `true` or `false` |
+| `dark_mode`, `icon_badge`, `microphone`, `camera`, `location`, `clipboard` (whether to send what apps copy), `notifications` (whether to send them), `notification_sounds` (whether Android plays them), `stay_awake` (also while no app is open) | `true` or `false` |
 | `text_size` | A number, where `1` is normal |
 | `timezone` | A name like `Europe/Berlin` |
 | `offline_apps` | Package names separated by spaces, or `*` for all apps |
+| `muted_apps` | Package names separated by spaces. The bridge dismisses their notifications right away |
 | `cores` | How many CPU cores ARM apps are told about, or `0` for the real number. Only root on the host can really limit them |
 
 A buffer is announced once and then shown many times. After a resize, the bridge announces new buffers and never shows the

@@ -7,7 +7,7 @@ import java.util.TimeZone
 
 /** Changes Android's settings. Slow, so not for the main thread. Every function returns what went wrong, or null. */
 internal class Settings(
-    private val system: AndroidSystem, private val onClipboardChanged: (isShared: Boolean) -> Unit, private val onBadgeChanged: () -> Unit,
+    private val system: AndroidSystem, private val onOther: (name: String, value: String) -> Unit, private val onBadgeChanged: () -> Unit,
 ) {
     /** Package names, or "*" for all apps. */
     private var offlineApps = emptyList<String>()
@@ -30,8 +30,8 @@ internal class Settings(
             }
             null
         }
-        "clipboard" -> {
-            onClipboardChanged(value == "true")
+        "clipboard", "notifications", "notification_sounds", "muted_apps", "stay_awake" -> {
+            onOther(key, value)
             null
         }
         "cores" -> setCores(value.toInt())

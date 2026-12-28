@@ -172,7 +172,7 @@ impl Launcher {
         self.entries.join(app_id(package) + ".desktop")
     }
 
-    fn icon(&self, package: &str) -> PathBuf {
+    pub fn icon(&self, package: &str) -> PathBuf {
         self.icons.join(format!("{package}.png"))
     }
 }

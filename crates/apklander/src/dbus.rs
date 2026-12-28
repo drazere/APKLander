@@ -21,6 +21,7 @@ use crate::{
     Result, android,
     config::Value,
     launcher::App,
+    notifications::Reaction,
     protocol::{AppAction, AppFile, Extra, Installed},
     waydroid,
 };
@@ -80,6 +81,7 @@ pub enum Command {
         reply: Reply<Vec<String>>,
     },
     DesktopIsDark(bool),
+    Notification(Reaction),
     Android(android::Outcome),
 }
 
@@ -101,6 +103,7 @@ pub struct AppInfo {
     pub app: App,
     pub is_open: bool,
     pub internet: bool,
+    pub notifications: bool,
 }
 
 /// Commands from D-Bus, for the daemon's main loop.
@@ -244,7 +247,7 @@ impl Service {
         let apps = self.ask(|reply| Command::Apps { reply }).await?;
         Ok(apps
             .into_iter()
-            .map(|AppInfo { app, is_open, internet }| {
+            .map(|AppInfo { app, is_open, internet, notifications }| {
                 HashMap::from([
                     ("package", app.package.into()),
                     ("name", app.name.into()),
@@ -254,6 +257,7 @@ impl Service {
                     ("shown", app.shown.into()),
                     ("open", is_open.into()),
                     ("internet", internet.into()),
+                    ("notifications", notifications.into()),
                 ])
             })
             .collect())

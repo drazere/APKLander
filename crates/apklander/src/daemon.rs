@@ -18,17 +18,18 @@ use crate::{
     android::{self, Found},
     bridge::Bridge,
     config::{
-        self, CLIPBOARD, CORES, Config, FIXED, HIBERNATE_AFTER, RIGHT_CLICK, SETTINGS, STOP_AFTER,
-        SYSTEM_APPS, Value,
+        self, CLIPBOARD, CORES, Config, FIXED, HIBERNATE_AFTER, NOTIFICATIONS, RIGHT_CLICK, SETTINGS,
+        STOP_AFTER, SYSTEM_APPS, Value,
     },
     dbus::{self, AppInfo, Command, Commands, DescribedFile, Reply, Work},
     desktop, files,
     hibernation::{Hibernation, Step, Times},
     keys,
     launcher::{self, Launcher},
+    notifications::{Effect, Notification, Notifier, Reaction},
     protocol::{
-        AppAction, AppFile, Clipboard, Copied, DisplaySize, Extra, FromBridge, Google, RequestId, ToBridge,
-        VERSION,
+        AppAction, AppFile, Click, Clipboard, Copied, DisplaySize, Extra, FromBridge, Google, RequestId,
+        ToBridge, VERSION,
     },
     waydroid,
     wayland::Wayland,
@@ -99,11 +100,24 @@ struct Daemon {
     hasher: RandomState,
     unfrozen_at: Instant,
     hibernation: Hibernation,
+    notifier: Notifier,
+    /// Those of apps that still exist in Android, by the bridge's numbers.
+    notifications: HashMap<u32, Notified>,
+    /// Android plays the sounds of notifications if the desktop can't.
+    desktop_has_sound: bool,
+}
+
+/// What a click on a notification does.
+struct Notified {
+    package: String,
+    click: Effect,
+    buttons: Vec<Effect>,
 }
 
 /// Something Android was asked to do and hasn't answered yet.
 enum Request {
     Setting(&'static str),
+    Click,
     App(Reply<()>),
     GoogleId(Reply<String>),
     File {
@@ -135,6 +149,8 @@ fn give_up(work: Work, problem: &str) {
 
 struct App {
     package: String,
+    /// Opens the app like a click on this notification does.
+    clicked: Option<Click>,
     /// Answers the `Open` command. Used once.
     reply: Option<Reply<()>>,
     /// From the desktop, to give the window the focus once it's visible.
@@ -164,6 +180,10 @@ pub fn run() -> Result<()> {
     desktop::watch_dark(move |dark| {
         queue.push(Command::DesktopIsDark(dark));
     });
+    let queue = commands.queue();
+    let notifier = Notifier::start(move |reaction| {
+        queue.push(Command::Notification(reaction));
+    });
     println!("apklander: ready");
     let mut daemon = Daemon {
         backend,
@@ -187,6 +207,9 @@ pub fn run() -> Result<()> {
         hasher: RandomState::new(),
         unfrozen_at: Instant::now(),
         hibernation: Hibernation::default(),
+        notifier,
+        notifications: HashMap::new(),
+        desktop_has_sound: false,
     };
     daemon.start_android();
     daemon.run()
@@ -334,12 +357,15 @@ impl Daemon {
                 Request::GoogleId(reply) => drop(reply.try_send(Err(reason.into()))),
                 Request::File { reply, .. } => drop(reply.try_send(Err(reason.into()))),
                 Request::Extra { reply, .. } => drop(reply.try_send(Err(reason.into()))),
-                Request::Setting(_) => {}
+                Request::Setting(_) | Request::Click => {}
             }
         }
         if let Some(Replacement { reply, .. }) = self.replacement.take() {
             let _ = reply.try_send(Err(reason.into()));
         }
+        // Nothing in Android would hear about clicks on them anymore.
+        self.notifications.clear();
+        self.notifier.remove_all();
         self.woken_for_work = None;
         self.google = None;
         self.commands.announce("ExtrasChanged");
@@ -422,7 +448,7 @@ impl Daemon {
         // Whoever asked may have stopped waiting, so failing to answer is fine.
         match command {
             Command::Open { package, token, reply } => {
-                self.open(package, token, reply);
+                self.open(package, token, None, Some(reply));
                 // The time zone may have changed since the last time.
                 self.apply_settings();
             }
@@ -476,6 +502,7 @@ impl Daemon {
                 let info = |app: launcher::App| AppInfo {
                     is_open: self.apps.values().any(|open| open.package == app.package),
                     internet: self.config.is_on(&format!("apps.{}.internet", app.package)),
+                    notifications: self.config.is_on(&format!("apps.{}.notifications", app.package)),
                     app,
                 };
                 let _ = reply.try_send(Ok(self.launcher.apps().map(info).collect()));
@@ -490,6 +517,7 @@ impl Daemon {
                 self.desktop_is_dark = Some(dark);
                 self.apply_settings();
             }
+            Command::Notification(reaction) => self.notification_used(reaction),
             Command::Android(outcome) => self.android_found(outcome),
         }
     }
@@ -554,12 +582,12 @@ impl Daemon {
             zone if zone == "host" => desktop::time_zone(),
             zone => zone,
         };
-        let blocked: Vec<_> = if self.config.is_on("network.internet") {
-            let blocked = |app: &&str| !self.config.is_on(&format!("apps.{app}.internet"));
-            self.config.apps().filter(blocked).collect()
-        } else {
-            vec!["*"]
+        // The names of all apps that have this turned off.
+        let without = |setting| {
+            let is_off = |app: &&str| !self.config.is_on(&format!("apps.{app}.{setting}"));
+            self.config.apps().filter(is_off).collect::<Vec<_>>().join(" ")
         };
+        let offline = if self.config.is_on("network.internet") { without("internet") } else { "*".into() };
         // Nothing is sent until the desktop has answered.
         let dark = dark.map(|dark| ("dark_mode", dark.to_string()));
         let others = [
@@ -571,9 +599,18 @@ impl Daemon {
             ("location", text("devices.location")),
             ("cores", self.wanted_cores().to_string()),
             ("clipboard", self.shares_clipboard("from_apps").to_string()),
-            ("offline_apps", blocked.join(" ")),
+            ("offline_apps", offline),
+            ("muted_apps", without("notifications")),
+            ("notification_sounds", (!self.desktop_has_sound).to_string()),
+            ("notifications", self.config.is_on(NOTIFICATIONS).to_string()),
+            ("stay_awake", (!self.may_sleep()).to_string()),
         ];
         dark.into_iter().chain(others).collect()
+    }
+
+    /// Otherwise Android stays awake without apps, so that messages arrive.
+    fn may_sleep(&self) -> bool {
+        matches!(self.config.get(HIBERNATE_AFTER), Ok(Value::Number(_)))
     }
 
     fn shares_clipboard(&self, direction: &str) -> bool {
@@ -716,7 +753,7 @@ impl Daemon {
     /// Freezes Android again if it was only woken up for a request. Returns when to call this again.
     fn refreeze(&mut self) -> Option<Duration> {
         let last_work = self.woken_for_work?;
-        if !self.apps.is_empty() {
+        if !self.apps.is_empty() || !self.may_sleep() {
             // From here on the bridge decides, by keeping Android's screen on.
             self.woken_for_work = None;
             return None;
@@ -760,20 +797,87 @@ impl Daemon {
         wait
     }
 
-    fn open(&mut self, package: String, token: Option<String>, reply: Reply<()>) {
+    fn notify(&mut self, new: Notification) {
+        if !launcher::is_package_name(&new.package) {
+            return eprintln!("apklander: a notification comes from {:?}, which isn't an app", new.package);
+        }
+        let notified = Notified {
+            package: new.package.clone(),
+            click: new.click,
+            buttons: new.buttons.iter().map(|(effect, _)| *effect).collect(),
+        };
+        self.notifications.insert(new.id, notified);
+        let icon = self.launcher.has(&new.package).then(|| self.launcher.icon(&new.package));
+        self.notifier.show(new, icon);
+    }
+
+    /// Does in Android what the user did with a notification on the desktop.
+    fn notification_used(&mut self, reaction: Reaction) {
+        let (id, button, reply, token) = match reaction {
+            Reaction::HasSound(has_sound) => {
+                self.desktop_has_sound = has_sound;
+                return self.apply_settings();
+            }
+            Reaction::Dismissed { id } => {
+                if self.notifications.remove(&id).is_some() {
+                    self.send(&ToBridge::Dismiss { notification: id });
+                }
+                return;
+            }
+            Reaction::Clicked { id, button, reply, token } => (id, button, reply, token),
+        };
+        let Some(Notified { package, click, buttons }) = self.notifications.get(&id) else {
+            return;
+        };
+        let effect = if button == 0 { Some(click) } else { buttons.get(button as usize - 1) };
+        let (package, effect) = (package.clone(), effect.copied());
+        let click = Click { notification: id, button };
+        match effect {
+            Some(Effect::OpensScreen) => self.open(package, token, Some(click), None),
+            Some(Effect::InBackground | Effect::TakesReply) => {
+                self.click(click, None, &reply);
+                // The app usually wants to show itself then. Parts of Android have no screen for that.
+                if button == 0 && self.launcher.has(&package) {
+                    self.open(package, token, None, None);
+                }
+            }
+            Some(Effect::None) | None => {}
+        }
+    }
+
+    fn click(&mut self, click: Click, window: Option<WindowId>, reply: &str) {
+        let request = self.request(Request::Click);
+        self.send(&ToBridge::Click { request, click, window, reply });
+    }
+
+    /// Opens an app or brings it to the front, and shows what a clicked notification is about.
+    fn open(
+        &mut self,
+        package: String,
+        token: Option<String>,
+        clicked: Option<Click>,
+        reply: Option<Reply<()>>,
+    ) {
+        let answer = |result| reply.as_ref().map(|reply| reply.try_send(result));
         if let Some((&window, app)) = self.apps.iter_mut().find(|(_, app)| app.package == package) {
             if app.shown {
                 self.backend.activate(window, token.as_deref());
             } else {
                 app.token = token;
             }
-            let _ = reply.try_send(Ok(()));
+            answer(Ok(()));
+            match clicked {
+                // The bridge doesn't know the window yet.
+                Some(_) if app.sent_size.is_none() => app.clicked = clicked,
+                Some(clicked) => self.click(clicked, Some(window), ""),
+                None => {}
+            }
             return;
         }
         if matches!(self.android, Android::Downloading) {
             let problem =
                 "Android is being downloaded, which can take some minutes. Try again when that's done";
-            let _ = reply.try_send(Err(problem.into()));
+            answer(Err(problem.into()));
             return;
         }
         if self.is_running() {
@@ -793,7 +897,8 @@ impl Daemon {
         self.backend.open(window, &package, &launcher::app_id(&package));
         let app = App {
             package,
-            reply: Some(reply),
+            clicked,
+            reply,
             token,
             shown: false,
             size: None,
@@ -836,7 +941,7 @@ impl Daemon {
                 continue;
             };
             if app.sent_size.is_none() {
-                send(bridge, &ToBridge::Open { window, size, package: &app.package });
+                send(bridge, &ToBridge::Open { window, size, clicked: app.clicked, package: &app.package });
             } else {
                 let wait = RESIZE_INTERVAL.saturating_sub(app.resized_at.elapsed());
                 if !wait.is_zero() {
@@ -906,6 +1011,11 @@ impl Daemon {
             }
             FromBridge::Google(google) => self.google_known(google),
             FromBridge::Copied(copied) => self.copied_in_android(copied),
+            FromBridge::Notification(notification) => self.notify(notification),
+            FromBridge::NotificationGone { id } => {
+                self.notifications.remove(&id);
+                self.notifier.remove(id);
+            }
             FromBridge::Done { request, result } => match self.requests.remove(&request) {
                 Some(Request::App(reply)) => drop(reply.try_send(result.map(drop))),
                 Some(Request::GoogleId(reply)) => drop(reply.try_send(result)),
@@ -924,6 +1034,11 @@ impl Daemon {
                 Some(Request::Setting(key)) => {
                     if let Err(error) = result {
                         eprintln!("apklander: Android didn't accept {key}: {error}");
+                    }
+                }
+                Some(Request::Click) => {
+                    if let Err(error) = result {
+                        eprintln!("apklander: a click on a notification did nothing: {error}");
                     }
                 }
                 None => {}

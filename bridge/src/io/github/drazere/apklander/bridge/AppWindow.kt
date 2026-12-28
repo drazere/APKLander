@@ -25,6 +25,9 @@ internal class AppWindow(
     /** Set once Android has started the app. Until then, having no screens is normal. */
     var started = false
 
+    @Volatile var isClosed = false
+        private set
+
     /** Its pictures can't be sent, so it only waits to be closed. */
     private var hasFailed = false
 
@@ -52,6 +55,7 @@ internal class AppWindow(
     }
 
     fun close() {
+        isClosed = true
         display.release()
         reader.close()
         onHost.clear()

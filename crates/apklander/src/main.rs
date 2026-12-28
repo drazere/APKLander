@@ -12,6 +12,7 @@ mod hibernation;
 mod keyboard;
 mod keys;
 mod launcher;
+mod notifications;
 mod protocol;
 mod waydroid;
 mod wayland;

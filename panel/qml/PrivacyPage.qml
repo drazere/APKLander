@@ -38,6 +38,22 @@ FormCard.FormCardPage {
     }
 
     FormCard.FormHeader {
+        title: qsTr("Notifications")
+    }
+    FormCard.FormCard {
+        SettingSwitch {
+            text: qsTr("Show notifications of apps")
+            description: qsTr("Can also be turned off for a single app, on its page")
+            key: "sharing.notifications"
+        }
+    }
+    FormCard.FormSectionText {
+        text: Daemon.settings["hibernation.after"] === "never"
+            ? qsTr("Android stays awake without an open app, so they arrive at any time.")
+            : qsTr("They only arrive while an app is open, because Android sleeps otherwise. To get them at any time, keep Android awake under Performance, Hibernation.")
+    }
+
+    FormCard.FormHeader {
         title: qsTr("Clipboard")
     }
     FormCard.FormCard {
@@ -57,6 +73,6 @@ FormCard.FormCardPage {
     }
 
     FixedNote {
-        keys: ["sharing.clipboard", "network.internet", "devices.camera", "devices.microphone", "devices.location"]
+        keys: ["sharing.notifications", "sharing.clipboard", "network.internet", "devices.camera", "devices.microphone", "devices.location"]
     }
 }
