@@ -121,6 +121,10 @@ in
             icon_badge = setting types.bool "Whether to mark the icons of Android apps.";
             system_apps = setting types.bool "Whether the apps that came with Android are in the desktop's app menu.";
           };
+          input.right_click = setting (types.enum [
+            "hold"
+            "mouse"
+          ]) "Whether apps get a right click as a finger that is held down, or as a mouse button.";
           devices = {
             microphone = setting types.bool "Whether apps can use the microphone.";
             camera = setting types.bool "Whether apps can use the camera.";

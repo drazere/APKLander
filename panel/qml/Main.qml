@@ -55,6 +55,11 @@ Kirigami.ApplicationWindow {
                 page: "LookPage"
             },
             Section {
+                text: qsTr("Mouse and keyboard")
+                icon.name: "input-mouse-symbolic"
+                page: "InputPage"
+            },
+            Section {
                 text: qsTr("Privacy")
                 icon.name: "view-visible-symbolic"
                 page: "PrivacyPage"

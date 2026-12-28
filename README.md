@@ -8,6 +8,7 @@ What works, on Wayland desktops with Waydroid 1.6:
 
 - Several apps at once, each in its own resizable window, drawn by the GPU without copying frames
 - Mouse, touch, scrolling and keyboard. Escape and the mouse's side button go back
+- Right click, which opens the menus that apps show when something is held down
 - The desktop's keyboard layout, with accents, the Compose key and other alphabets
 - Apps made only for ARM, once a translator is installed
 - Installing `.apk`, `.xapk`, `.apks` and `.apkm` files with a double click, from the panel or with a command

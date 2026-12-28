@@ -29,7 +29,7 @@ internal class AppWindow(
     private var hasFailed = false
 
     val displayId: Int = display.display.displayId
-    val input = Input(system, displayId)
+    val input = Input(system, displayId, handler)
 
     /** True once the app has closed its last screen. */
     val hasEnded: Boolean

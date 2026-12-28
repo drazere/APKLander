@@ -16,7 +16,7 @@ use crate::{
     Result,
     android::{self, Found},
     bridge::Bridge,
-    config::{self, CORES, Config, FIXED, SETTINGS, SYSTEM_APPS, Value},
+    config::{self, CORES, Config, FIXED, RIGHT_CLICK, SETTINGS, SYSTEM_APPS, Value},
     dbus::{self, AppInfo, Command, Commands, DescribedFile, Reply, Work},
     desktop, keys,
     launcher::{self, Launcher},
@@ -27,6 +27,7 @@ use crate::{
 };
 
 const BUTTON_LEFT: u32 = 0x110;
+const BUTTON_RIGHT: u32 = 0x111;
 const BUTTON_SIDE: u32 = 0x113;
 const BUTTON_BACK: u32 = 0x116;
 
@@ -130,6 +131,8 @@ struct App {
     resized_at: Instant,
     pointer: (f32, f32),
     mouse_down: bool,
+    /// Set while the right button is down, to whether Android was told that it's a mouse button.
+    right_click: Option<bool>,
 }
 
 /// Runs until the desktop goes away. Android can stop and start again in the meantime.
@@ -704,6 +707,7 @@ impl Daemon {
             resized_at: Instant::now(),
             pointer: (0.0, 0.0),
             mouse_down: false,
+            right_click: None,
         };
         self.apps.insert(window, app);
         self.commands.announce("AppsChanged");
@@ -902,6 +906,7 @@ impl Daemon {
                 if std::mem::take(&mut app.mouse_down) {
                     self.send(&ToBridge::Touch { window, phase: TouchPhase::Up, id: MOUSE_FINGER, x, y });
                 }
+                self.right_button(window, false);
                 self.send(&ToBridge::Hover { window, inside: false, x, y })
             }
             Event::Button { window, button, pressed } => self.button(window, button, pressed),
@@ -930,11 +935,26 @@ impl Daemon {
                 let (x, y) = app.pointer;
                 self.send(&ToBridge::Touch { window, phase, id: MOUSE_FINGER, x, y })
             }
+            BUTTON_RIGHT => self.right_button(window, pressed),
             BUTTON_SIDE | BUTTON_BACK => {
                 let action = if pressed { KeyAction::Press } else { KeyAction::Release };
                 self.send(&ToBridge::Key { window, action, keycode: keys::BACK, meta: 0 })
             }
             _ => {}
+        }
+    }
+
+    /// Most apps are made for fingers. They show their menus when something is held down, and not for a right click.
+    fn right_button(&mut self, window: WindowId, pressed: bool) {
+        let wanted = matches!(self.config.get(RIGHT_CLICK), Ok(Value::Text(kind)) if kind == "mouse");
+        let Some(app) = self.apps.get_mut(&window) else {
+            return;
+        };
+        let mouse = if pressed { Some(wanted) } else { app.right_click };
+        app.right_click = mouse.filter(|_| pressed);
+        if let Some(mouse) = mouse {
+            let (x, y) = app.pointer;
+            self.send(&ToBridge::RightClick { window, mouse, pressed, x, y })
         }
     }
 }

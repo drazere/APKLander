@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.drazere.apklander.bridge
 
+import android.os.Handler
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyCharacterMap
@@ -8,9 +9,10 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.MotionEvent.PointerCoords
 import android.view.MotionEvent.PointerProperties
+import android.view.ViewConfiguration
 
 /** Turns the daemon's input messages into Android events for one display. */
-internal class Input(private val system: AndroidSystem, private val display: Int) {
+internal class Input(private val system: AndroidSystem, private val display: Int, private val handler: Handler) {
     private class HeldKey(val start: Long, var repeats: Int = 0)
 
     private class Finger(val id: Int, val pointer: Int, var x: Float, var y: Float)
@@ -18,12 +20,25 @@ internal class Input(private val system: AndroidSystem, private val display: Int
     private val fingers = ArrayList<Finger>()
     private var touchStart = 0L
     private var hovering = false
+    private var isButtonDown = false
+    private var buttonStart = 0L
     private val heldKeys = HashMap<Int, HeldKey>()
+
+    private var holdEnds = 0L
+    private val endHold = Runnable { touch(TOUCH_UP, HOLDING_FINGER, 0f, 0f) }
+
+    /** Apps open their menu for this at once, and don't wait for the usual time. */
+    private val pressHard = Runnable {
+        if (fingers.singleOrNull()?.id == HOLDING_FINGER) {
+            sendTouch(SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, MotionEvent.ACTION_MOVE, 0, isHard = true)
+        }
+    }
 
     fun touch(phase: Int, id: Int, x: Float, y: Float) {
         val now = SystemClock.uptimeMillis()
         when (phase) {
             TOUCH_DOWN -> {
+                if (id != HOLDING_FINGER) endHold.run()
                 if (fingers.any { it.id == id }) return
                 if (hovering) hover(false, x, y)
                 val pointer = (0 until MAX_POINTERS).firstOrNull { p -> fingers.none { it.pointer == p } } ?: return
@@ -51,7 +66,43 @@ internal class Input(private val system: AndroidSystem, private val display: Int
         }
     }
 
+    /**
+     * A right click for apps that only know fingers: one that stays where it is for as long as it takes. Those apps show
+     * for it what others show for a right click.
+     */
+    fun hold(isDown: Boolean, x: Float, y: Float) {
+        val now = SystemClock.uptimeMillis()
+        if (!isDown) {
+            handler.postAtTime(endHold, maxOf(now, holdEnds))
+            return
+        }
+        handler.removeCallbacks(endHold)
+        endHold.run()
+        if (fingers.isNotEmpty()) return
+        touch(TOUCH_DOWN, HOLDING_FINGER, x, y)
+        holdEnds = now + ViewConfiguration.getLongPressTimeout() + MARGIN_MS
+        // Before that, apps can't know yet whether the finger is going to scroll.
+        handler.postAtTime(pressHard, now + ViewConfiguration.getTapTimeout() + MARGIN_MS)
+    }
+
+    /** A right click for apps that know what a mouse is. */
+    fun rightButton(isDown: Boolean, x: Float, y: Float) {
+        if (hovering) hover(false, x, y)
+        isButtonDown = isDown
+        val button = MotionEvent.BUTTON_SECONDARY
+        if (isDown) {
+            buttonStart = SystemClock.uptimeMillis()
+            sendMouse(MotionEvent.ACTION_DOWN, x, y, buttonStart, buttons = button)
+            sendMouse(MotionEvent.ACTION_BUTTON_PRESS, x, y, buttonStart, buttons = button, button = button)
+        } else {
+            sendMouse(MotionEvent.ACTION_BUTTON_RELEASE, x, y, buttonStart, button = button)
+            sendMouse(MotionEvent.ACTION_UP, x, y, buttonStart)
+        }
+    }
+
     fun hover(inside: Boolean, x: Float, y: Float) {
+        // Android would forget about what is down.
+        if (fingers.isNotEmpty() || isButtonDown) return
         if (inside && !hovering) sendMouse(MotionEvent.ACTION_HOVER_ENTER, x, y)
         if (inside || hovering) sendMouse(if (inside) MotionEvent.ACTION_HOVER_MOVE else MotionEvent.ACTION_HOVER_EXIT, x, y)
         hovering = inside
@@ -88,7 +139,7 @@ internal class Input(private val system: AndroidSystem, private val display: Int
         )
 
     /** Android uses different actions for the first or last finger and for the ones in between. */
-    private fun sendTouch(now: Long, single: Int, several: Int, index: Int) {
+    private fun sendTouch(now: Long, single: Int, several: Int, index: Int, isHard: Boolean = false) {
         val action = if (fingers.size == 1) single else several or (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
         val properties = Array(fingers.size) { i ->
             PointerProperties().apply { id = fingers[i].pointer; toolType = MotionEvent.TOOL_TYPE_FINGER }
@@ -96,26 +147,35 @@ internal class Input(private val system: AndroidSystem, private val display: Int
         val coords = Array(fingers.size) { i ->
             PointerCoords().apply { x = fingers[i].x; y = fingers[i].y; pressure = 1f; size = 1f }
         }
-        send(now, touchStart, action, properties, coords, InputDevice.SOURCE_TOUCHSCREEN)
+        send(system.motionEvent(touchStart, now, action, properties, coords, InputDevice.SOURCE_TOUCHSCREEN, display, isHard))
     }
 
-    private fun sendMouse(action: Int, x: Float, y: Float, more: PointerCoords.() -> Unit = {}) {
+    private fun sendMouse(
+        action: Int, x: Float, y: Float, start: Long? = null, buttons: Int = 0, button: Int = 0,
+        more: PointerCoords.() -> Unit = {},
+    ) {
         val now = SystemClock.uptimeMillis()
         val properties = PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_MOUSE }
         val coords = PointerCoords().apply { this.x = x; this.y = y; more() }
-        send(now, now, action, arrayOf(properties), arrayOf(coords), InputDevice.SOURCE_MOUSE)
+        send(
+            system.motionEvent(
+                start ?: now, now, action, arrayOf(properties), arrayOf(coords), InputDevice.SOURCE_MOUSE, display,
+                buttons = buttons, button = button,
+            ),
+        )
     }
 
-    private fun send(
-        now: Long, start: Long, action: Int, properties: Array<PointerProperties>, coords: Array<PointerCoords>, source: Int,
-    ) {
-        val event = MotionEvent.obtain(start, now, action, coords.size, properties, coords, 0, 0, 1f, 1f, 0, 0, source, 0)
+    private fun send(event: MotionEvent) {
         system.inject(event, display)
         event.recycle()
     }
 
     private companion object {
         const val MAX_POINTERS = 16
+
+        /** The daemon counts real fingers from 0, and never uses this number. */
+        const val HOLDING_FINGER = -1
+        const val MARGIN_MS = 20
         const val KEY_RELEASE = 0
         const val KEY_PRESS = 1
         const val TOUCH_DOWN = 0

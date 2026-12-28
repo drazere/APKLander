@@ -33,6 +33,9 @@ import android.util.DisplayMetrics
 import android.view.Display
 import android.view.InputEvent
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.MotionEvent.PointerCoords
+import android.view.MotionEvent.PointerProperties
 import android.view.Surface
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -77,6 +80,17 @@ internal class AndroidSystem {
     private val inputManager = inputManagerClass.getMethod("getInstance").invoke(null)
     private val injectInputEvent = inputManagerClass.getMethod("injectInputEvent", InputEvent::class.java, int)
     private val setDisplayId = InputEvent::class.java.getMethod("setDisplayId", int)
+    private val setActionButton = MotionEvent::class.java.getMethod("setActionButton", int)
+
+    /** The only way to say how hard a finger presses. Apps still get their long press without it, only later. */
+    private val initializeMotionEvent = runCatching {
+        val float = Float::class.javaPrimitiveType
+        val long = Long::class.javaPrimitiveType
+        MotionEvent::class.java.getDeclaredMethod(
+            "initialize", int, int, int, int, int, int, int, int, int, float, float, float, float, long, long, int,
+            Array<PointerProperties>::class.java, Array<PointerCoords>::class.java,
+        ).apply { isAccessible = true }
+    }.onFailure { log("can't press hard: $it") }.getOrNull()
 
     private val taskManagerClass = Class.forName("android.app.IActivityTaskManager")
     private val taskManager = Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null)
@@ -281,6 +295,22 @@ internal class AndroidSystem {
         setFirewallChainEnabled.invoke(connectivity, OFFLINE_CHAIN, offline.isNotEmpty())
     }
 
+    /** [buttons] are the mouse buttons that are down, and [button] the one that this event is about. */
+    fun motionEvent(
+        start: Long, now: Long, action: Int, properties: Array<PointerProperties>, coords: Array<PointerCoords>, source: Int,
+        display: Int, isHard: Boolean = false, buttons: Int = 0, button: Int = 0,
+    ): MotionEvent {
+        val event = MotionEvent.obtain(start, now, action, coords.size, properties, coords, 0, buttons, 1f, 1f, 0, 0, source, 0)
+        if (isHard) {
+            initializeMotionEvent?.invoke(
+                event, 0, source, display, action, 0, 0, 0, buttons, MotionEvent.CLASSIFICATION_DEEP_PRESS,
+                0f, 0f, 1f, 1f, start * NANOS_PER_MS, now * NANOS_PER_MS, coords.size, properties, coords,
+            )
+        }
+        if (button != 0) setActionButton.invoke(event, button)
+        return event
+    }
+
     fun inject(event: InputEvent, display: Int) {
         setDisplayId.invoke(event, display)
         injectInputEvent.invoke(inputManager, event, INJECT_ASYNC)
@@ -341,6 +371,7 @@ internal class AndroidSystem {
         const val SHELL_PACKAGE = "com.android.shell"
         const val SHELL_UID = 2000
         const val INJECT_ASYNC = 0
+        const val NANOS_PER_MS = 1_000_000L
         const val ICON_SIZE = 192 // What apps draw their icons for on the sharpest screens.
         const val BADGE_GREEN = 0xFF3DDC84.toInt()
         const val BADGE_DARK = 0xFF073042.toInt()

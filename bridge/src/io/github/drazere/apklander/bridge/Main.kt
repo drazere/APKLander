@@ -181,6 +181,11 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
                 9 -> window.input.key(int, int, int)
                 10 -> system.focus(window.displayId)
                 16 -> window.input.character(int)
+                17 -> {
+                    val isMouse = int != 0
+                    val isDown = int != 0
+                    if (isMouse) window.input.rightButton(isDown, float, float) else window.input.hold(isDown, float, float)
+                }
                 else -> log("unknown message type $type")
             }
         }

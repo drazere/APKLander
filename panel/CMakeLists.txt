@@ -39,6 +39,7 @@ qt_add_qml_module(apklander-settings
     qml/StoresPage.qml
     qml/ExtraCard.qml
     qml/LookPage.qml
+    qml/InputPage.qml
     qml/PrivacyPage.qml
     qml/PerformancePage.qml
     qml/FixedNote.qml

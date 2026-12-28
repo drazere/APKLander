@@ -1,4 +1,4 @@
-# Bridge protocol, version 7
+# Bridge protocol, version 8
 
 How the daemon (Linux) and the bridge (Android) talk to each other.
 
@@ -30,6 +30,7 @@ How the daemon (Linux) and the bridge (Android) talk to each other.
 | 14 | Add or remove an extra | `request: u32, extra: u32 (0 Aurora Store, 1 microG, 2 Google Play), add: u32 (0 to uninstall it)`. Google Play is part of another version of Android, so the bridge only gets the request to remove it, and then removes the updates of Google's apps |
 | 15 | Ask for the number that Google knows this Android by | `request: u32` |
 | 16 | Type a character | `window: u32, character: u32`, a Unicode code point |
+| 17 | Right click | `window: u32, mouse: u32 (1 as the button of a mouse, 0 as a finger that is held down), pressed: u32, x: f32, y: f32` |
 
 ## Bridge to daemon
 

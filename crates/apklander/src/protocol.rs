@@ -8,7 +8,7 @@ use crate::{
     window::{Buffer, BufferId, KeyAction, Plane, TouchPhase, WindowId},
 };
 
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
 /// A generous limit for one message. File descriptors don't count.
 pub const MAX_MESSAGE: usize = 4096;
@@ -115,6 +115,14 @@ pub enum ToBridge<'a> {
     Character {
         window: WindowId,
         character: char,
+    },
+    RightClick {
+        window: WindowId,
+        /// As the button of a mouse. Otherwise as a finger that is held down.
+        mouse: bool,
+        pressed: bool,
+        x: f32,
+        y: f32,
     },
     Focus {
         window: WindowId,
@@ -264,6 +272,9 @@ impl ToBridge<'_> {
             Self::Extra { request, extra, add } => out.u32(14).u32(request).u32(extra as u32).u32(add.into()),
             Self::GoogleId { request } => out.u32(15).u32(request),
             Self::Character { window, character } => out.u32(16).u32(window).u32(character.into()),
+            Self::RightClick { window, mouse, pressed, x, y } => {
+                out.u32(17).u32(window).u32(mouse.into()).u32(pressed.into()).f32(x).f32(y)
+            }
         };
         out.0
     }

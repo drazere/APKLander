@@ -74,6 +74,12 @@ pub const SETTINGS: &[Setting] = &[
         help: "Show the apps that came with Android in the app menu",
     },
     Setting {
+        key: RIGHT_CLICK,
+        kind: Kind::Choice(&["hold", "mouse"]),
+        default: Value::Text(Cow::Borrowed("hold")),
+        help: "Send a right click as a finger held down, or as a mouse button",
+    },
+    Setting {
         key: "devices.microphone",
         kind: Kind::Switch,
         default: ON,
@@ -96,6 +102,7 @@ pub const SETTINGS: &[Setting] = &[
 ];
 
 pub const CORES: &str = "performance.cores";
+pub const RIGHT_CLICK: &str = "input.right_click";
 pub const SYSTEM_APPS: &str = "appearance.system_apps";
 
 /// Settings of a single app, in `[apps."package.name"]`.
