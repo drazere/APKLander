@@ -1,13 +1,30 @@
+# Built files
 /target/
+/probes/**/target/
 /result
 /result-*
-.direnv/
-.gradle/
-build/
-local.properties
-*.apk
-*.keystore
-*.jks
-/.build-host
-/probes/**/target/
 /dist/
+build/
+.gradle/
+
+# Android apps
+*.apk
+*.apks
+*.apkm
+*.xapk
+
+# Keys and passwords
+.env
+.env.*
+*.jks
+*.key
+*.keystore
+*.pem
+
+# Settings of this computer
+/.build-host
+local.properties
+.direnv/
+.idea/
+.vscode/
+*.log
