@@ -37,6 +37,7 @@ let
       default = null;
       inherit description;
     };
+  minutes = types.either (types.enum [ "never" ]) (types.ints.between 1 10080);
   removeUnset = lib.converge (lib.filterAttrsRecursive (_: value: value != null && value != { }));
 in
 {
@@ -140,6 +141,14 @@ in
           performance.cores = setting (types.either (types.enum [ "all" ]) types.ints.positive) ''
             How many CPU cores Android may use, or `all`.
           '';
+          hibernation = {
+            after = setting minutes ''
+              After how many minutes without an app Android's memory moves to swap, or `never`.
+            '';
+            stop_after = setting minutes ''
+              After how many minutes without an app Android stops, or `never`. The next app starts it again.
+            '';
+          };
           apps = mkOption {
             default = { };
             description = "Settings of single apps, by package name.";

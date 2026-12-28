@@ -28,8 +28,11 @@ pub enum Kind {
     Choice(&'static [&'static str]),
     /// "host", or a name like "Europe/Berlin".
     TimeZone,
-    /// "all", or how many.
-    Cores,
+    /// A whole number, or this word.
+    Count {
+        or: &'static str,
+        max: f64,
+    },
 }
 
 pub struct Setting {
@@ -101,13 +104,30 @@ pub const SETTINGS: &[Setting] = &[
     Setting { key: "network.internet", kind: Kind::Switch, default: ON, help: "Let apps use the network" },
     Setting {
         key: CORES,
-        kind: Kind::Cores,
+        kind: Kind::Count { or: "all", max: 9999.0 },
         default: Value::Text(Cow::Borrowed("all")),
         help: "How many CPU cores Android may use",
     },
+    Setting {
+        key: HIBERNATE_AFTER,
+        kind: MINUTES,
+        default: Value::Number(10.0),
+        help: "Minutes without an app until Android's memory moves to swap",
+    },
+    Setting {
+        key: STOP_AFTER,
+        kind: MINUTES,
+        default: Value::Text(Cow::Borrowed("never")),
+        help: "Minutes without an app until Android stops",
+    },
 ];
 
+/// Up to a week.
+const MINUTES: Kind = Kind::Count { or: "never", max: 10080.0 };
+
 pub const CORES: &str = "performance.cores";
+pub const HIBERNATE_AFTER: &str = "hibernation.after";
+pub const STOP_AFTER: &str = "hibernation.stop_after";
 pub const CLIPBOARD: &str = "sharing.clipboard";
 pub const RIGHT_CLICK: &str = "input.right_click";
 pub const SYSTEM_APPS: &str = "appearance.system_apps";
@@ -196,7 +216,9 @@ impl Config {
         }
         let item = match new {
             Value::Switch(on) => value(*on),
-            Value::Number(number) if matches!(place.setting.kind, Kind::Cores) => value(*number as i64),
+            Value::Number(number) if matches!(place.setting.kind, Kind::Count { .. }) => {
+                value(*number as i64)
+            }
             Value::Number(number) => value(*number),
             Value::Text(text) => value(text.as_ref()),
         };
@@ -301,8 +323,8 @@ pub fn parse(key: &str, text: &str) -> Result<Value> {
             _ => None,
         },
         Kind::Number { .. } => text.parse().ok().map(Value::Number),
-        Kind::Cores if text != "all" => text.parse().ok().map(Value::Number),
-        Kind::Choice(_) | Kind::TimeZone | Kind::Cores => Some(Value::Text(text.to_string().into())),
+        Kind::Count { or, .. } if text != or => text.parse().ok().map(Value::Number),
+        Kind::Choice(_) | Kind::TimeZone | Kind::Count { .. } => Some(Value::Text(text.to_string().into())),
     };
     let value = value.ok_or_else(|| format!("{key} should be {}", setting.kind))?;
     setting.check(&value)?;
@@ -318,8 +340,10 @@ impl Setting {
             (Kind::TimeZone, Value::Text(name)) => {
                 !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c))
             }
-            (Kind::Cores, Value::Text(text)) => text == "all",
-            (Kind::Cores, Value::Number(number)) => (1.0..=9999.0).contains(number) && number.fract() == 0.0,
+            (Kind::Count { or, .. }, Value::Text(text)) => text == or,
+            (Kind::Count { max, .. }, Value::Number(number)) => {
+                (1.0..=*max).contains(number) && number.fract() == 0.0
+            }
             _ => false,
         };
         if fits { Ok(()) } else { Err(format!("{} should be {}", self.key, self.kind).into()) }
@@ -329,8 +353,10 @@ impl Setting {
         let value = match self.kind {
             Kind::Switch => Value::Switch(item.as_bool()?),
             Kind::Number { .. } => Value::Number(item.as_float().or(item.as_integer().map(|n| n as f64))?),
-            Kind::Cores if !item.is_str() => Value::Number(item.as_integer()? as f64),
-            Kind::Choice(_) | Kind::TimeZone | Kind::Cores => Value::Text(item.as_str()?.to_string().into()),
+            Kind::Count { .. } if !item.is_str() => Value::Number(item.as_integer()? as f64),
+            Kind::Choice(_) | Kind::TimeZone | Kind::Count { .. } => {
+                Value::Text(item.as_str()?.to_string().into())
+            }
         };
         self.check(&value).is_ok().then_some(value)
     }
@@ -353,7 +379,7 @@ impl fmt::Display for Kind {
             Self::Number { min, max } => write!(f, "a number from {min} to {max}"),
             Self::Choice(choices) => f.write_str(&choices.join(", ")),
             Self::TimeZone => f.write_str("host or a time zone like Europe/Berlin"),
-            Self::Cores => f.write_str("all or a number"),
+            Self::Count { or, .. } => write!(f, "{or} or a number"),
         }
     }
 }
@@ -399,6 +425,22 @@ mod tests {
         assert!(config.is_on("devices.camera"));
         assert!(config.get("devices.x").is_err());
         assert_eq!(config.problems().len(), 3, "{:?}", config.problems());
+    }
+
+    #[test]
+    fn times_are_minutes_or_never() {
+        let mut config = config("[hibernation]\nafter = \"never\"\nstop_after = 90\n");
+        assert_eq!(config.get(HIBERNATE_AFTER).unwrap(), Value::Text("never".into()));
+        assert_eq!(config.get(STOP_AFTER).unwrap(), Value::Number(90.0));
+        assert_eq!(parse(STOP_AFTER, "never").unwrap(), Value::Text("never".into()));
+        for wrong in ["0", "1.5", "all", "10081", ""] {
+            assert!(parse(STOP_AFTER, wrong).is_err(), "{wrong}");
+        }
+        // Without a decimal point, like people write it.
+        config.path = std::env::temp_dir().join(format!("apklander-test-{}.toml", std::process::id()));
+        config.set(HIBERNATE_AFTER, &parse(HIBERNATE_AFTER, "5").unwrap()).unwrap();
+        std::fs::remove_file(&config.path).unwrap();
+        assert!(config.document.to_string().contains("after = 5\n"), "{}", config.document);
     }
 
     #[test]

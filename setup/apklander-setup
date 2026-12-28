@@ -4,6 +4,7 @@
 #   apklander-setup install [--bridge DIR] [--arm-translator DIR|download]
 #   apklander-setup remove
 #   apklander-setup cores NUMBER   Limit Android to so many CPU cores until it stops. 0 means all of them
+#   apklander-setup hibernate      Move the memory of the sleeping Android to swap
 #
 # "install" and "remove" only change these, and only if needed:
 #   - files in /var/lib/waydroid/overlay, which Waydroid shows inside Android. It keeps a list of its files in
@@ -195,9 +196,23 @@ limit_cores() { # $1: number of cores, or 0
   fi
 }
 
+# Linux brings the memory back by itself as soon as Android uses it.
+hibernate() {
+  local group=/sys/fs/cgroup/lxc.payload.waydroid part=67108864 parts
+  [ -e $group/memory.reclaim ] || fail "Android isn't running, or this needs Linux 5.19 and version 2 of control groups"
+  # In small parts, so that this ends soon when someone opens an app.
+  for ((parts = $(<$group/memory.current) / part + 1; parts > 0; parts--)); do
+    grep -qx 'frozen 1' $group/cgroup.events || break
+    # Other programs need swap too, so they get to keep a quarter of it.
+    awk '/^SwapTotal:/ { all = $2 } /^SwapFree:/ { free = $2 } END { exit (free < all / 4) }' /proc/meminfo || break
+    # This fails once there is nothing left that can move.
+    echo $part 2>/dev/null >$group/memory.reclaim || break
+  done
+}
+
 command=${1:-}
 case $command in
-install | remove | cores) shift ;;
+install | remove | cores | hibernate) shift ;;
 -h | --help) usage 0 ;;
 *) usage 2 ;;
 esac
@@ -205,6 +220,10 @@ esac
 
 if [ "$command" = cores ]; then
   limit_cores "${1:-}"
+  exit
+fi
+if [ "$command" = hibernate ]; then
+  hibernate
   exit
 fi
 

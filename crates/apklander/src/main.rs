@@ -8,6 +8,7 @@ mod daemon;
 mod dbus;
 mod desktop;
 mod files;
+mod hibernation;
 mod keyboard;
 mod keys;
 mod launcher;

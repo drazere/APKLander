@@ -117,20 +117,20 @@ void Daemon::ask(const QString &method, const QVariantList &arguments, QObject *
     });
 }
 
-void Daemon::measureCpu()
+void Daemon::measure()
 {
-    call(u"Cpu"_s, {}, [this](const QDBusMessage &reply) {
-        auto cpu = qdbus_cast<QVariantMap>(reply.arguments().value(0));
-        const auto used = cpu.take(u"used"_s).toULongLong();
+    call(u"Usage"_s, {}, [this](const QDBusMessage &reply) {
+        auto usage = qdbus_cast<QVariantMap>(reply.arguments().value(0));
+        const auto used = usage.take(u"used"_s).toULongLong();
         const auto elapsed = m_cpuMeasured.isValid() ? m_cpuMeasured.nsecsElapsed() / 1000 : 0;
         // It starts from zero when Android does. Old measurements would say what happened long ago.
         if (elapsed > 0 && elapsed < 5'000'000 && used >= m_cpuUsed) {
-            cpu.insert(u"busy"_s, double(used - m_cpuUsed) / double(elapsed));
+            usage.insert(u"busy"_s, double(used - m_cpuUsed) / double(elapsed));
         }
         m_cpuUsed = used;
         m_cpuMeasured.start();
-        m_cpu = cpu;
-        Q_EMIT cpuChanged();
+        m_usage = usage;
+        Q_EMIT usageChanged();
     });
 }
 

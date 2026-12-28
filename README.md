@@ -23,6 +23,8 @@ What works, on Wayland desktops with Waydroid 1.6:
 - The internet can be turned off for one app or for all of them
 - The camera, microphone and location can be turned off for all apps
 - The number of CPU cores Android may use can be limited, and the panel shows how many it's using
+- Android hibernates: after 10 minutes without an app, its memory moves to swap. It can also stop completely after some
+  time. Both times can be changed
 - A settings panel for all of that, which can also stop, reset and uninstall apps
 - Android starts at login, or when it's first needed
 
@@ -108,6 +110,7 @@ Then turn it on. This also sets up Waydroid and downloads Android if that wasn't
       appearance.dark_mode = "on";
       devices.location = false;
       performance.cores = 4;
+      hibernation.after = 5;      # minutes without an app until Android's memory moves to swap, or "never"
       apps."org.videolan.vlc".internet = false;
     };
   };
@@ -169,6 +172,10 @@ camera = false
 
 [performance]
 cores = 4
+
+[hibernation]
+after = 10                  # minutes without an app until Android's memory moves to swap
+stop_after = "never"        # or minutes until Android stops completely
 
 [apps."org.videolan.vlc"]
 internet = false

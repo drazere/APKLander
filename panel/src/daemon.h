@@ -31,9 +31,10 @@ class Daemon : public QObject
     /// What is wrong, for people, or empty.
     Q_PROPERTY(QString problem READ problem NOTIFY statusChanged)
     Q_PROPERTY(int cores READ cores CONSTANT)
-    /// What Android does with the CPU, as of the last measureCpu(): "allowed" and "busy" are numbers of cores, and
-    /// "asleep" is true if it's frozen. Empty if it isn't running. "busy" is missing until the second measurement.
-    Q_PROPERTY(QVariantMap cpu READ cpu NOTIFY cpuChanged)
+    /// What Android uses of the computer, as of the last measure(): "allowed" and "busy" are numbers of cores,
+    /// "memory" and "swap" are bytes, and "asleep" is true if it's frozen. Empty if it isn't running. "busy" is
+    /// missing until the second measurement.
+    Q_PROPERTY(QVariantMap usage READ usage NOTIFY usageChanged)
     /// What APKLander can download by itself, like "aurora-store", and whether it's "missing", "adding", "installed",
     /// "removing" or "unknown".
     Q_PROPERTY(QVariantMap extras READ extras NOTIFY extrasChanged)
@@ -58,7 +59,7 @@ public:
     QString android() const { return m_android; }
     QString problem() const { return m_problem; }
     static int cores() { return QThread::idealThreadCount(); }
-    QVariantMap cpu() const { return m_cpu; }
+    QVariantMap usage() const { return m_usage; }
     QVariantMap extras() const { return m_extras; }
     QString googleId() const { return m_googleId; }
     QVariantMap progress() const { return m_progress; }
@@ -73,7 +74,7 @@ public:
     /// Asks the daemon for everything. The desktop starts it for this if it isn't running.
     Q_INVOKABLE void load();
     Q_INVOKABLE void startAndroid();
-    Q_INVOKABLE void measureCpu();
+    Q_INVOKABLE void measure();
     Q_INVOKABLE void set(const QString &key, const QVariant &value);
     /// The window is the one that was clicked, which allows the app to come to the front.
     Q_INVOKABLE void open(const QString &package, QWindow *window);
@@ -93,7 +94,7 @@ Q_SIGNALS:
     void settingsChanged();
     void appsChanged();
     void statusChanged();
-    void cpuChanged();
+    void usageChanged();
     void extrasChanged();
     void googleIdChanged();
     void progressChanged();
@@ -121,7 +122,7 @@ private:
     QVariantMap m_extras;
     QString m_googleId;
     QVariantMap m_progress;
-    QVariantMap m_cpu;
+    QVariantMap m_usage;
     /// Computing time that Android had used at the last measurement, in microseconds, and when that was.
     qulonglong m_cpuUsed = 0;
     QElapsedTimer m_cpuMeasured;

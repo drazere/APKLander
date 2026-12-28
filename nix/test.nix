@@ -55,6 +55,9 @@ testers.runNixOSTest {
       # A real download takes longer than logging in.
       systemd.services.apklander-download.preStart = "until [ -e /run/download-android ]; do sleep 0.2; done";
 
+      # For hibernation.
+      zramSwap.enable = true;
+
       users.users.alice.isNormalUser = true;
       services.getty.autologinUser = "alice";
       programs.sway.enable = true;
@@ -96,7 +99,8 @@ testers.runNixOSTest {
     USER = f"XDG_RUNTIME_DIR={RUNTIME} DBUS_SESSION_BUS_ADDRESS=unix:path={RUNTIME}/bus"
     ANDROID = "waydroid shell --"
     OVERLAY = "/var/lib/waydroid/overlay/system"
-    CORES = "/sys/fs/cgroup/lxc.payload.waydroid/cpuset.cpus"
+    GROUP = "/sys/fs/cgroup/lxc.payload.waydroid"
+    CORES = f"{GROUP}/cpuset.cpus"
     TEST_APP = "io.github.drazere.apklander.test"
 
 
@@ -243,6 +247,16 @@ testers.runNixOSTest {
         machine.succeed(f"grep NoDisplay=true {calculator}")
         machine.succeed(alice("apklander config appearance.system_apps on"))
         machine.wait_until_succeeds(f"grep NoDisplay=false {calculator}", timeout=10)
+
+    with subtest("Android hibernates while no app is open"):
+        machine.succeed(alice("apklander config hibernation.stop_after 2"), alice("apklander config hibernation.after 1"))
+        machine.fail(alice("apklander config hibernation.after 0"))
+        machine.wait_until_succeeds(f"test $(cat {GROUP}/memory.swap.current) -gt 100000000", timeout=240)
+        machine.succeed(f"grep -x 'frozen 1' {GROUP}/cgroup.events")
+        machine.succeed(alice("apklander status") + " | grep -x 'Android is running'")
+        machine.wait_until_succeeds(alice("apklander status") + " | grep -x 'Android is stopped'", timeout=120)
+        machine.succeed(alice("apklander config hibernation.stop_after never"))
+        machine.succeed(alice("apklander run com.android.calculator2"), timeout=300)
 
     with subtest("Android can stop, and opening an app starts it again"):
         machine.succeed(alice("apklander config performance.cores 3"))

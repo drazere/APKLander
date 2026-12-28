@@ -145,7 +145,15 @@ fn container() -> zbus::Result<Proxy<'static>> {
 
 /// Calls a method without starting Waydroid's service.
 fn call<T: for<'a> DynamicDeserialize<'a>>(container: &Proxy, method: &str) -> zbus::Result<T> {
-    let answer = container.call_with_flags(method, MethodFlags::NoAutoStart.into(), &())?;
+    call_with(container, method, &())
+}
+
+fn call_with<T: for<'a> DynamicDeserialize<'a>>(
+    container: &Proxy,
+    method: &str,
+    arguments: &(impl serde::Serialize + zbus::zvariant::DynamicType),
+) -> zbus::Result<T> {
+    let answer = container.call_with_flags(method, MethodFlags::NoAutoStart.into(), arguments)?;
     answer.ok_or(zbus::Error::InvalidReply)
 }
 
@@ -242,26 +250,32 @@ fn downloaded(text: &str) -> Option<(f64, f64)> {
 }
 
 /// What Android does with the CPU right now.
-pub struct CpuUse {
+pub struct Use {
     /// How many cores it may use at the moment, whatever the settings say.
     pub allowed: usize,
     /// Computing time since Android started, in microseconds. Two cores busy for a second add two seconds.
     pub used: u64,
     pub is_frozen: bool,
+    /// Bytes in the computer's memory, and in swap.
+    pub memory: u64,
+    pub swap: u64,
 }
 
 /// `None` if Android isn't running, or if Linux doesn't tell.
-pub fn cpu_use() -> Option<CpuUse> {
+pub fn measure() -> Option<Use> {
     let read = |file| fs::read_to_string(format!("{GROUP}/{file}")).ok();
     let field = |text: &str, name| {
         text.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(' ')?.parse::<u64>().ok())
     };
     let used = field(&read("cpu.stat")?, "usage_usec")?;
     let allowed = read("cpuset.cpus.effective").map_or(0, |list| count(&list));
-    Some(CpuUse {
+    let bytes = |file| read(file).and_then(|text| text.trim().parse().ok()).unwrap_or(0);
+    Some(Use {
         allowed: if allowed == 0 { cores() } else { allowed },
         used,
         is_frozen: read("cgroup.events").and_then(|events| field(&events, "frozen")) == Some(1),
+        memory: bytes("memory.current"),
+        swap: bytes("memory.swap.current"),
     })
 }
 
@@ -302,6 +316,34 @@ fn limit_cores(cores: usize) -> Result<()> {
         Err(_) if cores == 0 => return Ok(()),
         result => result.map_err(|e| format!("this computer's control groups don't allow it: {e}"))?,
     };
+    let unit = format!("apklander-cores@{cores}.service");
+    start_service(&unit, "apklander-cores@.service", true)?;
+    for _ in 0..50 {
+        if is_done()? {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!("{unit} didn't work. Its messages are in the system log").into())
+}
+
+/// Moves Android's memory to swap, as long as it's frozen. Returns before that is done.
+pub fn free_memory() -> Result<()> {
+    const UNIT: &str = "apklander-hibernate.service";
+    // Nobody is waiting for this, so a question for a password would come out of nowhere.
+    start_service(UNIT, UNIT, false)
+        .map_err(|error| format!("can't move Android's memory to swap: {error}").into())
+}
+
+pub fn stop() -> Result<()> {
+    // Its own process for the session ends too.
+    call_with::<()>(&container()?, "Stop", &(true,))
+        .map_err(|error| format!("can't stop Android: {error}"))?;
+    Ok(())
+}
+
+/// Starts one of our services that run as root. `file` is the name of its file.
+fn start_service(unit: &str, file: &str, may_ask: bool) -> Result<()> {
     let systemd = Proxy::new(
         &Connection::system()?,
         "org.freedesktop.systemd1",
@@ -310,23 +352,16 @@ fn limit_cores(cores: usize) -> Result<()> {
     )?;
     // Otherwise it would ask for a password first and only then say that the service doesn't exist.
     systemd
-        .call_method("GetUnitFileState", &"apklander-cores@.service")
-        .map_err(|_| "the service for that, apklander-cores@.service, isn't installed")?;
-    let unit = format!("apklander-cores@{cores}.service");
-    let ask = MethodFlags::AllowInteractiveAuth.into();
+        .call_method("GetUnitFileState", &file)
+        .map_err(|_| format!("the service for that, {file}, isn't installed"))?;
+    let flags = if may_ask { MethodFlags::AllowInteractiveAuth.into() } else { Default::default() };
     systemd
-        .call_with_flags::<_, _, zbus::zvariant::OwnedObjectPath>("StartUnit", ask, &(&unit, "replace"))
+        .call_with_flags::<_, _, zbus::zvariant::OwnedObjectPath>("StartUnit", flags, &(unit, "replace"))
         .map_err(|error| match error {
-        zbus::Error::MethodError(name, message, _) => message.unwrap_or_else(|| name.to_string()),
-        error => error.to_string(),
-    })?;
-    for _ in 0..50 {
-        if is_done()? {
-            return Ok(());
-        }
-        thread::sleep(Duration::from_millis(100));
-    }
-    Err(format!("{unit} didn't work. Its messages are in the system log").into())
+            zbus::Error::MethodError(name, message, _) => message.unwrap_or_else(|| name.to_string()),
+            error => error.to_string(),
+        })?;
+    Ok(())
 }
 
 /// How many numbers a list like "0-3,6" has.

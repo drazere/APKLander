@@ -1,8 +1,9 @@
-// Lets people who sit at this computer choose how many CPU cores Android may use, without a password.
+// Lets people who sit at this computer choose how many CPU cores Android may use, and move its memory to swap while
+// it sleeps, without a password.
 polkit.addRule(function (action, subject) {
     if (action.id == "org.freedesktop.systemd1.manage-units" &&
         action.lookup("verb") == "start" &&
-        /^apklander-cores@[0-9]{1,4}\.service$/.test(action.lookup("unit")) &&
+        /^apklander-(cores@[0-9]{1,4}|hibernate)\.service$/.test(action.lookup("unit")) &&
         subject.active && subject.local) {
         return polkit.Result.YES;
     }

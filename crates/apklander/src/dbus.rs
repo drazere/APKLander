@@ -298,14 +298,17 @@ impl Service {
         self.ask(|reply| Command::GoogleId { reply }).await
     }
 
-    /// What Android does with the CPU: "allowed" is the number of cores it may use, "used" the computing time in
-    /// microseconds since it started, and "asleep" says that it's frozen. Empty if Android isn't running.
-    async fn cpu(&self) -> Dictionary {
-        waydroid::cpu_use().map_or_else(HashMap::new, |cpu| {
+    /// What Android uses of the computer: "allowed" is the number of cores it may use, "used" the computing time in
+    /// microseconds since it started, "memory" and "swap" are bytes, and "asleep" says that it's frozen. Empty if
+    /// Android isn't running.
+    async fn usage(&self) -> Dictionary {
+        waydroid::measure().map_or_else(HashMap::new, |usage| {
             HashMap::from([
-                ("allowed", (cpu.allowed as u32).into()),
-                ("used", cpu.used.into()),
-                ("asleep", cpu.is_frozen.into()),
+                ("allowed", (usage.allowed as u32).into()),
+                ("used", usage.used.into()),
+                ("asleep", usage.is_frozen.into()),
+                ("memory", usage.memory.into()),
+                ("swap", usage.swap.into()),
             ])
         })
     }

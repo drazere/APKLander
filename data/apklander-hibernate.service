@@ -1,0 +1,17 @@
+# The daemon starts this when Android has been asleep for some time, because only root can move its memory to swap.
+[Unit]
+Description=Move the memory of the sleeping Android to swap
+CollectMode=inactive-or-failed
+
+[Service]
+Type=oneshot
+ExecStart=@bindir@/apklander-setup hibernate
+TimeoutStartSec=5min
+Nice=19
+IOSchedulingClass=idle
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict

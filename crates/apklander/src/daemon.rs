@@ -17,9 +17,14 @@ use crate::{
     Result,
     android::{self, Found},
     bridge::Bridge,
-    config::{self, CLIPBOARD, CORES, Config, FIXED, RIGHT_CLICK, SETTINGS, SYSTEM_APPS, Value},
+    config::{
+        self, CLIPBOARD, CORES, Config, FIXED, HIBERNATE_AFTER, RIGHT_CLICK, SETTINGS, STOP_AFTER,
+        SYSTEM_APPS, Value,
+    },
     dbus::{self, AppInfo, Command, Commands, DescribedFile, Reply, Work},
-    desktop, files, keys,
+    desktop, files,
+    hibernation::{Hibernation, Step, Times},
+    keys,
     launcher::{self, Launcher},
     protocol::{
         AppAction, AppFile, Clipboard, Copied, DisplaySize, Extra, FromBridge, Google, RequestId, ToBridge,
@@ -93,6 +98,7 @@ struct Daemon {
     clipboard: Option<u64>,
     hasher: RandomState,
     unfrozen_at: Instant,
+    hibernation: Hibernation,
 }
 
 /// Something Android was asked to do and hasn't answered yet.
@@ -180,6 +186,7 @@ pub fn run() -> Result<()> {
         clipboard: None,
         hasher: RandomState::new(),
         unfrozen_at: Instant::now(),
+        hibernation: Hibernation::default(),
     };
     daemon.start_android();
     daemon.run()
@@ -229,8 +236,10 @@ fn unfreeze() {
 impl Daemon {
     fn run(mut self) -> Result<()> {
         loop {
-            let timeout =
-                [self.send_sizes(), self.keep_unfrozen(), self.refreeze()].into_iter().flatten().min();
+            let timeout = [self.send_sizes(), self.keep_unfrozen(), self.refreeze(), self.hibernate()]
+                .into_iter()
+                .flatten()
+                .min();
             let mut others = vec![self.commands.as_fd(), self.config_changes.as_fd()];
             if let Android::Running(bridge) = &self.android {
                 others.push(bridge.as_fd());
@@ -721,6 +730,34 @@ impl Daemon {
             eprintln!("apklander: {error}");
         }
         None
+    }
+
+    /// Takes less of the computer the longer nobody needs Android. Returns when to call this again.
+    fn hibernate(&mut self) -> Option<Duration> {
+        let minutes = |key| match self.config.get(key) {
+            Ok(Value::Number(minutes)) => Some(Duration::from_secs(minutes as u64 * 60)),
+            _ => None,
+        };
+        let (is_asleep, times) = if self.is_running() && self.apps.is_empty() {
+            let times = Times { free_memory: minutes(HIBERNATE_AFTER), stop: minutes(STOP_AFTER) };
+            (waydroid::measure().is_some_and(|usage| usage.is_frozen), times)
+        } else {
+            (false, Times::default())
+        };
+        let (step, wait) = self.hibernation.next(is_asleep, times, Instant::now());
+        let Some(step) = step else {
+            return wait;
+        };
+        let action = match step {
+            Step::FreeMemory => waydroid::free_memory,
+            Step::Stop => waydroid::stop,
+        };
+        std::thread::spawn(move || {
+            if let Err(error) = action() {
+                eprintln!("apklander: {error}");
+            }
+        });
+        wait
     }
 
     fn open(&mut self, package: String, token: Option<String>, reply: Reply<()>) {
