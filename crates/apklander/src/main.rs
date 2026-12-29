@@ -21,6 +21,7 @@ mod window;
 use std::{error::Error, process::ExitCode};
 
 use config::{APP_SETTINGS, Config, FIXED, SETTINGS};
+use dbus::Rest;
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -46,6 +47,9 @@ Usage:
                           apklander config devices.camera off
                           apklander config apps.org.videolan.vlc.internet off
   apklander status        Say whether Android is running
+  apklander sleep         Let Android sleep now, until an app opens
+  apklander hibernate     Let it sleep now, and move its memory to swap
+  apklander stop          Stop Android, and with it all open apps
   apklander daemon        Run the background service that shows the windows. It starts Android
   apklander --version";
 
@@ -75,6 +79,9 @@ fn main() -> ExitCode {
                 println!("{problem}");
             }
         }),
+        ["sleep"] => dbus::rest(Rest::Sleep),
+        ["hibernate"] => dbus::rest(Rest::Hibernate),
+        ["stop"] => dbus::rest(Rest::Stop),
         ["daemon"] => daemon::run(),
         ["--version"] => {
             println!("apklander {}", env!("CARGO_PKG_VERSION"));
@@ -112,7 +119,7 @@ fn list_settings() -> Result<()> {
     for setting in SETTINGS {
         let value = config.get(setting.key)?.to_string();
         let mark = if config.is_fixed(setting.key) { "*" } else { "" };
-        println!("{:<24} {value:<10} {} ({})", setting.key.to_owned() + mark, setting.help, setting.kind);
+        println!("{:<29} {value:<10} {} ({})", setting.key.to_owned() + mark, setting.help, setting.kind);
     }
     for app in config.apps() {
         for setting in APP_SETTINGS {

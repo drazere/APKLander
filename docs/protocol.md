@@ -1,4 +1,4 @@
-# Bridge protocol, version 10
+# Bridge protocol, version 11
 
 How the daemon (Linux) and the bridge (Android) talk to each other.
 
@@ -74,8 +74,9 @@ need. It answers with 11 and ends with 9, after it has sent the changed list of 
 
 | Setting | Values |
 |---|---|
-| `dark_mode`, `icon_badge`, `microphone`, `camera`, `location`, `clipboard` (whether to send what apps copy), `notifications` (whether to send them), `notification_sounds` (whether Android plays them), `stay_awake` (also while no app is open) | `true` or `false` |
+| `dark_mode`, `icon_badge`, `microphone`, `camera`, `location`, `clipboard` (whether to send what apps copy), `notifications` (whether to send them), `notification_sounds` (whether Android plays them) | `true` or `false` |
 | `text_size` | A number, where `1` is normal |
+| `sleep_after` | Minutes without an app until the bridge lets Waydroid freeze Android, where `0` is a few seconds, or `never` |
 | `timezone` | A name like `Europe/Berlin` |
 | `offline_apps` | Package names separated by spaces, or `*` for all apps |
 | `muted_apps` | Package names separated by spaces. The bridge dismisses their notifications right away |

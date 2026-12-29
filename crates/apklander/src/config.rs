@@ -31,6 +31,7 @@ pub enum Kind {
     /// A whole number, or this word.
     Count {
         or: &'static str,
+        min: f64,
         max: f64,
     },
 }
@@ -110,28 +111,42 @@ pub const SETTINGS: &[Setting] = &[
     Setting { key: "network.internet", kind: Kind::Switch, default: ON, help: "Let apps use the network" },
     Setting {
         key: CORES,
-        kind: Kind::Count { or: "all", max: 9999.0 },
+        kind: Kind::Count { or: "all", min: 1.0, max: 9999.0 },
         default: Value::Text(Cow::Borrowed("all")),
         help: "How many CPU cores Android may use",
+    },
+    Setting {
+        key: SLEEP_AFTER,
+        kind: MINUTES,
+        default: Value::Number(1.0),
+        help: "Minutes without an app until Android sleeps. Messages only arrive while it's awake",
+    },
+    Setting {
+        key: SLEEP_ON_BATTERY,
+        kind: Kind::Switch,
+        default: Value::Switch(false),
+        help: "On battery power, sleep as soon as no app is open",
     },
     Setting {
         key: HIBERNATE_AFTER,
         kind: MINUTES,
         default: Value::Number(10.0),
-        help: "Minutes without an app until Android's memory moves to swap. \"never\" keeps Android awake",
+        help: "Minutes asleep until Android's memory moves to swap",
     },
     Setting {
         key: STOP_AFTER,
         kind: MINUTES,
         default: Value::Text(Cow::Borrowed("never")),
-        help: "Minutes without an app until Android stops, unless it's kept awake",
+        help: "Minutes asleep until Android stops",
     },
 ];
 
-/// Up to a week.
-const MINUTES: Kind = Kind::Count { or: "never", max: 10080.0 };
+/// Up to a week. 0 is right away.
+const MINUTES: Kind = Kind::Count { or: "never", min: 0.0, max: 10080.0 };
 
 pub const CORES: &str = "performance.cores";
+pub const SLEEP_AFTER: &str = "hibernation.sleep_after";
+pub const SLEEP_ON_BATTERY: &str = "hibernation.sleep_on_battery";
 pub const HIBERNATE_AFTER: &str = "hibernation.after";
 pub const STOP_AFTER: &str = "hibernation.stop_after";
 pub const CLIPBOARD: &str = "sharing.clipboard";
@@ -355,8 +370,8 @@ impl Setting {
                 !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c))
             }
             (Kind::Count { or, .. }, Value::Text(text)) => text == or,
-            (Kind::Count { max, .. }, Value::Number(number)) => {
-                (1.0..=*max).contains(number) && number.fract() == 0.0
+            (Kind::Count { min, max, .. }, Value::Number(number)) => {
+                (*min..=*max).contains(number) && number.fract() == 0.0
             }
             _ => false,
         };
@@ -447,7 +462,8 @@ mod tests {
         assert_eq!(config.get(HIBERNATE_AFTER).unwrap(), Value::Text("never".into()));
         assert_eq!(config.get(STOP_AFTER).unwrap(), Value::Number(90.0));
         assert_eq!(parse(STOP_AFTER, "never").unwrap(), Value::Text("never".into()));
-        for wrong in ["0", "1.5", "all", "10081", ""] {
+        assert_eq!(parse(SLEEP_AFTER, "0").unwrap(), Value::Number(0.0));
+        for wrong in ["-1", "1.5", "all", "10081", ""] {
             assert!(parse(STOP_AFTER, wrong).is_err(), "{wrong}");
         }
         // Without a decimal point, like people write it.

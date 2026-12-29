@@ -2,7 +2,6 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
@@ -130,24 +129,6 @@ FormCard.FormCardPage {
             icon.name: "edit-delete-symbolic"
             visible: !(page.app?.system ?? true)
             onClicked: confirmUninstall.open()
-        }
-    }
-
-    component Confirm: Kirigami.PromptDialog {
-        id: dialog
-        required property string action
-        required property string actionIcon
-        signal confirmed
-        parent: page.Controls.Overlay.overlay
-        maximumWidth: Kirigami.Units.gridUnit * 24
-        standardButtons: Kirigami.Dialog.Cancel
-        customFooterActions: Kirigami.Action {
-            text: dialog.action
-            icon.name: dialog.actionIcon
-            onTriggered: {
-                dialog.close();
-                dialog.confirmed();
-            }
         }
     }
 

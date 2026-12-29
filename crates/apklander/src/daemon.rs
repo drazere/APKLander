@@ -19,9 +19,9 @@ use crate::{
     bridge::Bridge,
     config::{
         self, CLIPBOARD, CORES, Config, FIXED, HIBERNATE_AFTER, NOTIFICATIONS, RIGHT_CLICK, SETTINGS,
-        STOP_AFTER, SYSTEM_APPS, Value,
+        SLEEP_AFTER, SLEEP_ON_BATTERY, STOP_AFTER, SYSTEM_APPS, Value,
     },
-    dbus::{self, AppInfo, Command, Commands, DescribedFile, Reply, Work},
+    dbus::{self, AppInfo, Command, Commands, DescribedFile, Reply, Rest, Work},
     desktop, files,
     hibernation::{Hibernation, Step, Times},
     keys,
@@ -52,6 +52,9 @@ const UNFREEZE_INTERVAL: Duration = Duration::from_millis(250);
 
 /// How long to wait for more work before Android is frozen again, if it was only woken up to change something.
 const REFREEZE_DELAY: Duration = Duration::from_secs(2);
+
+/// How often to look whether the computer uses its battery. Not every desktop has a service that tells.
+const BATTERY_INTERVAL: Duration = Duration::from_secs(30);
 
 /// The longest text that is taken from Android's clipboard, in bytes.
 const MAX_COPIED: u64 = 4 << 20;
@@ -100,6 +103,9 @@ struct Daemon {
     hasher: RandomState,
     unfrozen_at: Instant,
     hibernation: Hibernation,
+    /// As of the last look at it. Only known while a setting depends on it.
+    on_battery: bool,
+    battery_checked: Option<Instant>,
     notifier: Notifier,
     /// Those of apps that still exist in Android, by the bridge's numbers.
     notifications: HashMap<u32, Notified>,
@@ -207,6 +213,8 @@ pub fn run() -> Result<()> {
         hasher: RandomState::new(),
         unfrozen_at: Instant::now(),
         hibernation: Hibernation::default(),
+        on_battery: false,
+        battery_checked: None,
         notifier,
         notifications: HashMap::new(),
         desktop_has_sound: false,
@@ -259,10 +267,14 @@ fn unfreeze() {
 impl Daemon {
     fn run(mut self) -> Result<()> {
         loop {
-            let timeout = [self.send_sizes(), self.keep_unfrozen(), self.refreeze(), self.hibernate()]
-                .into_iter()
-                .flatten()
-                .min();
+            let timeouts = [
+                self.send_sizes(),
+                self.keep_unfrozen(),
+                self.watch_battery(),
+                self.refreeze(),
+                self.hibernate(),
+            ];
+            let timeout = timeouts.into_iter().flatten().min();
             let mut others = vec![self.commands.as_fd(), self.config_changes.as_fd()];
             if let Android::Running(bridge) = &self.android {
                 others.push(bridge.as_fd());
@@ -474,6 +486,7 @@ impl Daemon {
             }
             Command::Replaced(result) => self.android_replaced(result),
             Command::StartAndroid => self.start_android(),
+            Command::Rest { how, reply } => self.rest(how, reply),
             Command::Status { reply } => {
                 let _ = reply.try_send(Ok(match &self.android {
                     Android::Stopped(problem) => ("stopped", problem.clone().unwrap_or_default()),
@@ -603,14 +616,23 @@ impl Daemon {
             ("muted_apps", without("notifications")),
             ("notification_sounds", (!self.desktop_has_sound).to_string()),
             ("notifications", self.config.is_on(NOTIFICATIONS).to_string()),
-            ("stay_awake", (!self.may_sleep()).to_string()),
+            ("sleep_after", self.sleep_after().map_or("never".into(), |minutes| minutes.to_string())),
         ];
         dark.into_iter().chain(others).collect()
     }
 
-    /// Otherwise Android stays awake without apps, so that messages arrive.
-    fn may_sleep(&self) -> bool {
-        matches!(self.config.get(HIBERNATE_AFTER), Ok(Value::Number(_)))
+    /// Minutes, or `None` for never.
+    fn minutes(&self, key: &str) -> Option<u64> {
+        match self.config.get(key) {
+            Ok(Value::Number(minutes)) => Some(minutes as u64),
+            _ => None,
+        }
+    }
+
+    /// How many minutes without an app Android sleeps. It stays awake if this is `None`, so that messages arrive.
+    fn sleep_after(&self) -> Option<u64> {
+        let hurries = self.on_battery && self.config.is_on(SLEEP_ON_BATTERY);
+        if hurries { Some(0) } else { self.minutes(SLEEP_AFTER) }
     }
 
     fn shares_clipboard(&self, direction: &str) -> bool {
@@ -753,8 +775,8 @@ impl Daemon {
     /// Freezes Android again if it was only woken up for a request. Returns when to call this again.
     fn refreeze(&mut self) -> Option<Duration> {
         let last_work = self.woken_for_work?;
-        if !self.apps.is_empty() || !self.may_sleep() {
-            // From here on the bridge decides, by keeping Android's screen on.
+        if !self.apps.is_empty() || self.sleep_after().is_none() {
+            // From here on the bridge decides.
             self.woken_for_work = None;
             return None;
         }
@@ -771,10 +793,7 @@ impl Daemon {
 
     /// Takes less of the computer the longer nobody needs Android. Returns when to call this again.
     fn hibernate(&mut self) -> Option<Duration> {
-        let minutes = |key| match self.config.get(key) {
-            Ok(Value::Number(minutes)) => Some(Duration::from_secs(minutes as u64 * 60)),
-            _ => None,
-        };
+        let minutes = |key| self.minutes(key).map(|minutes| Duration::from_secs(minutes * 60));
         let (is_asleep, times) = if self.is_running() && self.apps.is_empty() {
             let times = Times { free_memory: minutes(HIBERNATE_AFTER), stop: minutes(STOP_AFTER) };
             (waydroid::measure().is_some_and(|usage| usage.is_frozen), times)
@@ -785,16 +804,69 @@ impl Daemon {
         let Some(step) = step else {
             return wait;
         };
-        let action = match step {
-            Step::FreeMemory => waydroid::free_memory,
-            Step::Stop => waydroid::stop,
-        };
         std::thread::spawn(move || {
-            if let Err(error) = action() {
+            let result = match step {
+                Step::FreeMemory => waydroid::free_memory(false),
+                Step::Stop => waydroid::stop(),
+            };
+            if let Err(error) = result {
                 eprintln!("apklander: {error}");
             }
         });
         wait
+    }
+
+    /// Lets Android rest now because the user wants that. Opening an app ends it like any other sleep.
+    fn rest(&mut self, how: Rest, reply: Reply<()>) {
+        let refusal = match &self.android {
+            Android::Stopped(_) if how == Rest::Stop => return drop(reply.try_send(Ok(()))),
+            Android::Stopped(_) => "Android isn't running",
+            Android::Starting => "Android is still starting",
+            Android::Downloading => "Android is being replaced with another version",
+            Android::Running(_) if how == Rest::Stop => "",
+            Android::Running(_) if !self.apps.is_empty() => "Android can't sleep while an app is open",
+            Android::Running(_) if !self.requests.is_empty() => {
+                "Android is still busy. Try again in a moment"
+            }
+            Android::Running(_) => "",
+        };
+        if !refusal.is_empty() {
+            return drop(reply.try_send(Err(refusal.into())));
+        }
+        self.woken_for_work = None;
+        std::thread::spawn(move || {
+            let sleep = || if waydroid::is_frozen()? { Ok(()) } else { waydroid::freeze() };
+            let result = match how {
+                Rest::Sleep => sleep(),
+                Rest::Hibernate => sleep().and_then(|()| waydroid::free_memory(true)),
+                Rest::Stop => waydroid::stop(),
+            };
+            let _ = reply.try_send(result.map_err(|error| error.to_string()));
+        });
+    }
+
+    /// Notices when the computer starts or stops using its battery, if that matters. Returns when to call this again.
+    fn watch_battery(&mut self) -> Option<Duration> {
+        if !self.is_running() || !self.config.is_on(SLEEP_ON_BATTERY) {
+            self.battery_checked = None;
+            return None;
+        }
+        let wait = self.battery_checked.map(|time| BATTERY_INTERVAL.saturating_sub(time.elapsed()));
+        if let Some(wait) = wait.filter(|wait| !wait.is_zero()) {
+            return Some(wait);
+        }
+        self.battery_checked = Some(Instant::now());
+        let before = std::mem::replace(&mut self.on_battery, desktop::on_battery());
+        if self.on_battery != before {
+            let is_asleep = waydroid::measure().is_some_and(|usage| usage.is_frozen);
+            if is_asleep && self.sleep_after().is_some() {
+                // Android would only wake up to hear that it may sleep. This looks again later.
+                self.on_battery = before;
+            } else {
+                self.apply_settings();
+            }
+        }
+        Some(BATTERY_INTERVAL)
     }
 
     fn notify(&mut self, new: Notification) {

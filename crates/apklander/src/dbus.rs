@@ -73,6 +73,11 @@ pub enum Command {
     /// Android was replaced, or not.
     Replaced(std::result::Result<(), String>),
     StartAndroid,
+    /// Do now what otherwise happens after some time without an app.
+    Rest {
+        how: Rest,
+        reply: Reply<()>,
+    },
     Status {
         reply: Reply<Status>,
     },
@@ -83,6 +88,15 @@ pub enum Command {
     DesktopIsDark(bool),
     Notification(Reaction),
     Android(android::Outcome),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Rest {
+    Sleep,
+    /// Sleep, and move the memory to swap.
+    Hibernate,
+    /// Stop Android, even if apps are open.
+    Stop,
 }
 
 /// What needs Android, and can take minutes.
@@ -239,6 +253,21 @@ impl Service {
     /// Starts Android if it isn't running, without opening an app. `StatusChanged` tells how that goes.
     async fn start_android(&self) {
         self.0.push(Command::StartAndroid);
+    }
+
+    /// Lets Android sleep now, until something needs it. Fails while an app is open.
+    async fn sleep(&self) -> fdo::Result<()> {
+        self.ask(|reply| Command::Rest { how: Rest::Sleep, reply }).await
+    }
+
+    /// Like `Sleep`, and moves Android's memory to swap.
+    async fn hibernate(&self) -> fdo::Result<()> {
+        self.ask(|reply| Command::Rest { how: Rest::Hibernate, reply }).await
+    }
+
+    /// Stops Android, and with it all open apps.
+    async fn stop_android(&self) -> fdo::Result<()> {
+        self.ask(|reply| Command::Rest { how: Rest::Stop, reply }).await
     }
 
     /// The installed apps that have an icon. "abi" is Android's name for the kind of processor an app is made for, like
@@ -429,15 +458,35 @@ fn ask(method: &str, arguments: &(impl serde::Serialize + zvariant::DynamicType)
     }
 }
 
+/// Calls a method of the daemon, but doesn't start it for that. `None` means that it isn't running.
+fn ask_if_running<T>(method: &str) -> Result<Option<T>>
+where
+    T: for<'a> zvariant::DynamicDeserialize<'a>,
+{
+    let daemon = blocking::Proxy::new(&blocking::Connection::session()?, NAME, PATH, NAME)?;
+    match daemon.call_with_flags::<_, _, T>(method, MethodFlags::NoAutoStart.into(), &()) {
+        Err(zbus::Error::MethodError(name, message, _)) => match name.as_str() {
+            NOT_RUNNING | NOT_STARTED => Ok(None),
+            _ => Err(message.unwrap_or_else(|| name.to_string()).into()),
+        },
+        answer => Ok(Some(answer?.ok_or("the daemon didn't answer")?)),
+    }
+}
+
+/// Has Android sleep, hibernate or stop now.
+pub fn rest(how: Rest) -> Result<()> {
+    let method = match how {
+        Rest::Sleep => "Sleep",
+        Rest::Hibernate => "Hibernate",
+        Rest::Stop => "StopAndroid",
+    };
+    ask_if_running(method)?.ok_or_else(|| "the daemon isn't running".into())
+}
+
 /// What the daemon says about Android, and about a problem with it. Doesn't start the daemon.
 pub fn status() -> Result<(String, String)> {
-    let daemon = blocking::Proxy::new(&blocking::Connection::session()?, NAME, PATH, NAME)?;
-    let only_ask = MethodFlags::NoAutoStart.into();
-    let status = match daemon.call_with_flags::<_, _, HashMap<String, OwnedValue>>("Status", only_ask, &()) {
-        Err(zbus::Error::MethodError(name, ..)) if [NOT_RUNNING, NOT_STARTED].contains(&name.as_str()) => {
-            return Ok(("stopped".into(), "the daemon isn't running".into()));
-        }
-        status => status?.ok_or("the daemon didn't answer")?,
+    let Some(status) = ask_if_running::<HashMap<String, OwnedValue>>("Status")? else {
+        return Ok(("stopped".into(), "the daemon isn't running".into()));
     };
     let text =
         |key| status.get(key).and_then(|value| value.downcast_ref::<String>().ok()).unwrap_or_default();

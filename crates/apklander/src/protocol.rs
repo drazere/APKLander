@@ -9,7 +9,7 @@ use crate::{
     window::{Buffer, BufferId, KeyAction, Plane, TouchPhase, WindowId},
 };
 
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 
 /// A generous limit for one message. File descriptors don't count.
 pub const MAX_MESSAGE: usize = 4096;

@@ -37,7 +37,7 @@ let
       default = null;
       inherit description;
     };
-  minutes = types.either (types.enum [ "never" ]) (types.ints.between 1 10080);
+  minutes = types.either (types.enum [ "never" ]) (types.ints.between 0 10080);
   removeUnset = lib.converge (lib.filterAttrsRecursive (_: value: value != null && value != { }));
 in
 {
@@ -143,13 +143,19 @@ in
             How many CPU cores Android may use, or `all`.
           '';
           hibernation = {
+            sleep_after = setting minutes ''
+              After how many minutes without an app Android sleeps, where 0 is right away. With `never`, it stays awake,
+              so that messages arrive at any time.
+            '';
+            sleep_on_battery = setting types.bool ''
+              Whether Android sleeps as soon as no app is open while the computer runs on its battery, whatever
+              `sleep_after` says.
+            '';
             after = setting minutes ''
-              After how many minutes without an app Android's memory moves to swap. With `never`, Android stays
-              awake without an app, so that messages arrive at any time.
+              After how many minutes of sleep Android's memory moves to swap, or `never`.
             '';
             stop_after = setting minutes ''
-              After how many minutes without an app Android stops, or `never`. The next app starts it again. This
-              only matters if `after` isn't `never`.
+              After how many minutes of sleep Android stops, or `never`. The next app starts it again.
             '';
           };
           apps = mkOption {

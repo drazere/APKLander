@@ -25,8 +25,9 @@ What works, on Wayland desktops with Waydroid 1.6:
 - The internet can be turned off for one app or for all of them
 - The camera, microphone and location can be turned off for all apps
 - The number of CPU cores Android may use can be limited, and the panel shows how many it's using
-- Android hibernates: after 10 minutes without an app, its memory moves to swap. It can also stop completely after some
-  time. Both times can be changed, or Android can stay awake, so that messages also arrive while no app is open
+- Android sleeps a minute after the last app closes, and its memory moves to swap 10 minutes later. It can also stop
+  completely after some time. All of these times can be changed, and each step can be done right away
+- Android can also stay awake, so that messages arrive while no app is open. On battery it can still sleep
 - A settings panel for all of that, which can also stop, reset and uninstall apps
 - Android starts at login, or when it's first needed
 
@@ -112,7 +113,8 @@ Then turn it on. This also sets up Waydroid and downloads Android if that wasn't
       appearance.dark_mode = "on";
       devices.location = false;
       performance.cores = 4;
-      hibernation.after = "never"; # keep Android awake for messages. Or minutes until its memory moves to swap
+      hibernation.sleep_after = "never";   # keep Android awake for messages. Or minutes without an app
+      hibernation.sleep_on_battery = true; # but sleep on battery power
       apps."org.videolan.vlc".internet = false;
       apps."com.example.game".notifications = false;
     };
@@ -162,6 +164,9 @@ nix develop .#panel -c cmake --build build/panel
 nix develop .#panel -c build/panel/apklander-settings
 ```
 
+`apklander sleep`, `apklander hibernate` and `apklander stop` have Android sleep, hibernate or stop right away. You can
+put them on a key of your desktop, for example.
+
 `apklander config` lists all settings and changes them. They are in `~/.config/apklander/config.toml`, which can
 also be edited by hand. Changes apply right away:
 
@@ -177,8 +182,10 @@ camera = false
 cores = 4
 
 [hibernation]
-after = 10                  # minutes without an app until Android's memory moves to swap. "never" keeps it awake
-stop_after = "never"        # or minutes until Android stops completely
+sleep_after = 1             # minutes without an app until Android sleeps. "never" keeps it awake for messages
+sleep_on_battery = false    # true: sleep right away while the computer runs on its battery
+after = 10                  # minutes of sleep until Android's memory moves to swap, or "never"
+stop_after = "never"        # or minutes of sleep until Android stops completely
 
 [apps."org.videolan.vlc"]
 internet = false

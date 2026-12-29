@@ -306,18 +306,34 @@ testers.runNixOSTest {
         machine.succeed(alice("apklander config appearance.system_apps on"))
         machine.wait_until_succeeds(f"grep NoDisplay=false {calculator}", timeout=10)
 
+    asleep = f"grep -x 'frozen 1' {GROUP}/cgroup.events"
+    awake = f"grep -x 'frozen 0' {GROUP}/cgroup.events"
     with subtest("Android can stay awake while no app is open"):
-        machine.succeed(f"{ANDROID} settings put system screen_off_timeout 10000", alice("apklander config hibernation.after never"))
-        time.sleep(20)
-        machine.succeed(f"grep -x 'frozen 0' {GROUP}/cgroup.events")
-        machine.succeed(alice("apklander config hibernation.after 10"))
-        machine.wait_until_succeeds(f"grep -x 'frozen 1' {GROUP}/cgroup.events", timeout=30)
+        machine.succeed(alice("apklander config hibernation.sleep_after never"))
+        time.sleep(10)
+        machine.succeed(awake)
+
+    with subtest("Android sleeps on battery power"):
+        # A battery that only exists for tests.
+        machine.succeed("modprobe test_power battery_status=discharging ac_online=on")
+        machine.succeed(alice("apklander config hibernation.sleep_on_battery on"))
+        time.sleep(10)
+        machine.succeed(awake, "echo off >/sys/module/test_power/parameters/ac_online")
+        machine.wait_until_succeeds(asleep, timeout=60)
+        machine.succeed("echo on >/sys/module/test_power/parameters/ac_online")
+        machine.wait_until_succeeds(awake, timeout=60)
+
+    with subtest("Android can sleep right away"):
+        machine.succeed(alice("apklander sleep"), asleep)
+        machine.succeed(alice("apklander config hibernation.sleep_after 0"))
+        time.sleep(1)
+        machine.wait_until_succeeds(asleep, timeout=20)
 
     with subtest("Android hibernates while no app is open"):
         machine.succeed(alice("apklander config hibernation.stop_after 2"), alice("apklander config hibernation.after 1"))
-        machine.fail(alice("apklander config hibernation.after 0"))
+        machine.fail(alice("apklander config hibernation.after 0.5"))
         machine.wait_until_succeeds(f"test $(cat {GROUP}/memory.swap.current) -gt 100000000", timeout=240)
-        machine.succeed(f"grep -x 'frozen 1' {GROUP}/cgroup.events")
+        machine.succeed(asleep)
         machine.succeed(alice("apklander status") + " | grep -x 'Android is running'")
         machine.wait_until_succeeds(alice("apklander status") + " | grep -x 'Android is stopped'", timeout=120)
         machine.succeed(alice("apklander config hibernation.stop_after never"))
@@ -325,8 +341,10 @@ testers.runNixOSTest {
 
     with subtest("Android can stop, and opening an app starts it again"):
         machine.succeed(alice("apklander config performance.cores 3"))
-        machine.succeed(alice("waydroid session stop"))
+        machine.succeed(alice("apklander stop"))
         machine.wait_until_succeeds(alice("apklander status") + " | grep -x 'Android is stopped'", timeout=60)
+        assert "Android isn't running" in machine.fail(alice("apklander hibernate") + " 2>&1")
+        machine.succeed(alice("apklander stop"))
         # So does installing one.
         machine.succeed(alice("apklander install /etc/test-apps/arm-update.apk"), timeout=300)
         machine.succeed(alice("apklander run com.android.calculator2"), timeout=300)

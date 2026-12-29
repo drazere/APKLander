@@ -31,6 +31,8 @@ class Daemon : public QObject
     /// What is wrong, for people, or empty.
     Q_PROPERTY(QString problem READ problem NOTIFY statusChanged)
     Q_PROPERTY(int cores READ cores CONSTANT)
+    /// Whether this computer can run on a battery.
+    Q_PROPERTY(bool hasBattery READ hasBattery CONSTANT)
     /// What Android uses of the computer, as of the last measure(): "allowed" and "busy" are numbers of cores,
     /// "memory" and "swap" are bytes, and "asleep" is true if it's frozen. Empty if it isn't running. "busy" is
     /// missing until the second measurement.
@@ -59,6 +61,7 @@ public:
     QString android() const { return m_android; }
     QString problem() const { return m_problem; }
     static int cores() { return QThread::idealThreadCount(); }
+    static bool hasBattery();
     QVariantMap usage() const { return m_usage; }
     QVariantMap extras() const { return m_extras; }
     QString googleId() const { return m_googleId; }
@@ -74,6 +77,10 @@ public:
     /// Asks the daemon for everything. The desktop starts it for this if it isn't running.
     Q_INVOKABLE void load();
     Q_INVOKABLE void startAndroid();
+    /// Lets Android sleep now, or also moves its memory to swap.
+    Q_INVOKABLE void sleep();
+    Q_INVOKABLE void hibernate();
+    Q_INVOKABLE void stopAndroid();
     Q_INVOKABLE void measure();
     Q_INVOKABLE void set(const QString &key, const QVariant &value);
     /// The window is the one that was clicked, which allows the app to come to the front.

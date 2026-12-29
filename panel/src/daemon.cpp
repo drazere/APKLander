@@ -12,10 +12,12 @@
 #include <QDBusPendingCallWatcher>
 #include <QDBusServiceWatcher>
 #include <QDBusVariant>
+#include <QDir>
 #include <QFileInfo>
 #include <QFuture>
 #include <QGuiApplication>
 #include <QUrl>
+#include <algorithm>
 #include <limits>
 
 using namespace Qt::StringLiterals;
@@ -27,6 +29,12 @@ namespace
 {
 /// Opening an app can include starting Android.
 constexpr int TIMEOUT_MS = 6 * 60 * 1000;
+
+QByteArray read(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll().trimmed() : QByteArray();
+}
 }
 
 Daemon::Daemon(QObject *parent)
@@ -224,6 +232,32 @@ void Daemon::copy(const QString &text)
 void Daemon::startAndroid()
 {
     call(u"StartAndroid"_s, {});
+}
+
+void Daemon::sleep()
+{
+    call(u"Sleep"_s, {});
+}
+
+void Daemon::hibernate()
+{
+    call(u"Hibernate"_s, {});
+}
+
+void Daemon::stopAndroid()
+{
+    call(u"StopAndroid"_s, {});
+}
+
+bool Daemon::hasBattery()
+{
+    const QDir supplies(u"/sys/class/power_supply"_s);
+    const auto names = supplies.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    return std::ranges::any_of(names, [&supplies](const QString &name) {
+        const auto supply = supplies.filePath(name);
+        // Mice and the like have batteries too.
+        return read(supply + u"/type"_s) == "Battery" && read(supply + u"/scope"_s) != "Device";
+    });
 }
 
 void Daemon::set(const QString &key, const QVariant &value)

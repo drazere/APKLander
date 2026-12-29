@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What happens while no app needs Android. Waydroid freezes it soon, but it still fills its memory then. After a
-//! while that moves to swap, and if the user wants that, Android is stopped later.
+//! What happens while Android sleeps. The bridge has Waydroid freeze it once no app was open for some time, but it still
+//! fills its memory then. After a while that moves to swap, and if the user wants that, Android is stopped later.
 
 use std::time::{Duration, Instant};
 

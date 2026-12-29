@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the desktop and this computer are set to, for settings that follow them.
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use zbus::{
     blocking::{Connection, Proxy},
@@ -73,9 +76,50 @@ fn zone_of(link: &Path) -> Option<String> {
     Some(link.to_str()?.split_once("zoneinfo/")?.1.to_string())
 }
 
+/// Whether this computer runs on its battery.
+pub fn on_battery() -> bool {
+    is_on_battery(Path::new("/sys/class/power_supply"))
+}
+
+fn is_on_battery(supplies: &Path) -> bool {
+    let supplies: Vec<PathBuf> =
+        fs::read_dir(supplies).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
+    let is = |supply: &PathBuf, file, text| {
+        fs::read_to_string(supply.join(file)).is_ok_and(|content| content.trim() == text)
+    };
+    // Mice and the like have batteries too.
+    let is_empty_soon = |supply| {
+        is(supply, "type", "Battery") && is(supply, "status", "Discharging") && !is(supply, "scope", "Device")
+    };
+    let is_plugged_in = |supply| is(supply, "type", "Mains") && is(supply, "online", "1");
+    supplies.iter().any(is_empty_soon) && !supplies.iter().any(is_plugged_in)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_when_the_battery_is_used() {
+        let folder = std::env::temp_dir().join(format!("apklander-power-{}", std::process::id()));
+        let set = |supply: &str, files: &[(&str, &str)]| {
+            fs::create_dir_all(folder.join(supply)).unwrap();
+            files.iter().for_each(|(name, text)| fs::write(folder.join(supply).join(name), text).unwrap());
+        };
+        assert!(!is_on_battery(&folder));
+        set("mouse", &[("type", "Battery\n"), ("scope", "Device\n"), ("status", "Discharging\n")]);
+        assert!(!is_on_battery(&folder));
+        set("BAT0", &[("type", "Battery\n"), ("scope", "System\n"), ("status", "Discharging\n")]);
+        set("AC", &[("type", "Mains\n"), ("online", "0\n")]);
+        assert!(is_on_battery(&folder));
+        // Some computers use both at once when they are busy.
+        set("AC", &[("online", "1\n")]);
+        assert!(!is_on_battery(&folder));
+        set("AC", &[("online", "0\n")]);
+        set("BAT0", &[("status", "Full\n")]);
+        assert!(!is_on_battery(&folder));
+        fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn finds_the_time_zone() {

@@ -31,6 +31,8 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.net.ConnectivityManager
 import android.os.Handler
+import android.os.IBinder
+import android.os.Parcel
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
@@ -103,6 +105,9 @@ internal class AndroidSystem {
     private val taskManager = Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null)
     private val rootTasksOnDisplay = taskManagerClass.getMethod("getAllRootTaskInfosOnDisplay", int)
     private val setFocusedTask = taskManagerClass.getMethod("setFocusedTask", int)
+
+    private val getProperty = Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+    private val getService = Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java)
 
     @Suppress("DEPRECATION") // The replacement needs a window, and we have none.
     private val screenOn = context.getSystemService(PowerManager::class.java)
@@ -403,9 +408,33 @@ internal class AndroidSystem {
         if (!on) return screenOn.release()
         screenOn.acquire()
         // The wake lock doesn't turn the screen on if it was already off or about to be.
+        press(KeyEvent.KEYCODE_WAKEUP)
+    }
+
+    /**
+     * Has Waydroid freeze Android now. While Waydroid's own window shows Android's whole screen, that only happens once
+     * nobody has used it for as long as Android's own settings say.
+     */
+    fun sleep() {
+        screenOn.release()
+        val ownWindow = getProperty.invoke(null, "waydroid.active_apps") as String
+        if (ownWindow !in listOf("", "none")) return
+        press(KeyEvent.KEYCODE_SLEEP)
+        // Android itself does this when the time without input is over, but not for that key.
+        val waydroid = getService.invoke(null, "waydroidhardware") as IBinder? ?: return log("Waydroid can't freeze Android")
+        val request = Parcel.obtain()
+        try {
+            request.writeInterfaceToken("lineageos.waydroid.IHardware")
+            waydroid.transact(WAYDROID_SUSPEND, request, null, IBinder.FLAG_ONEWAY)
+        } finally {
+            request.recycle()
+        }
+    }
+
+    private fun press(key: Int) {
         val now = SystemClock.uptimeMillis()
         for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
-            inject(KeyEvent(now, now, action, KeyEvent.KEYCODE_WAKEUP, 0), Display.DEFAULT_DISPLAY)
+            inject(KeyEvent(now, now, action, key, 0), Display.DEFAULT_DISPLAY)
         }
     }
 
@@ -436,6 +465,7 @@ internal class AndroidSystem {
         const val SHELL_UID = 2000
         const val NO_DEVICE = "02:00:00:00:00:00" // The address of a device that doesn't exist.
         const val INJECT_ASYNC = 0
+        const val WAYDROID_SUSPEND = 3 // IHardware.suspend()
         const val NANOS_PER_MS = 1_000_000L
         const val ICON_SIZE = 192 // What apps draw their icons for on the sharpest screens.
         const val BADGE_GREEN = 0xFF3DDC84.toInt()

@@ -338,11 +338,11 @@ fn limit_cores(cores: usize) -> Result<()> {
     Err(format!("{unit} didn't work. Its messages are in the system log").into())
 }
 
-/// Moves Android's memory to swap, as long as it's frozen. Returns before that is done.
-pub fn free_memory() -> Result<()> {
+/// Moves Android's memory to swap, as long as it's frozen. Returns before that is done. If nobody has asked for this
+/// just now, a question for a password would come out of nowhere.
+pub fn free_memory(may_ask: bool) -> Result<()> {
     const UNIT: &str = "apklander-hibernate.service";
-    // Nobody is waiting for this, so a question for a password would come out of nowhere.
-    start_service(UNIT, UNIT, false)
+    start_service(UNIT, UNIT, may_ask)
         .map_err(|error| format!("can't move Android's memory to swap: {error}").into())
 }
 

@@ -30,7 +30,7 @@ internal class Settings(
             }
             null
         }
-        "clipboard", "notifications", "notification_sounds", "muted_apps", "stay_awake" -> {
+        "clipboard", "notifications", "notification_sounds", "muted_apps", "sleep_after" -> {
             onOther(key, value)
             null
         }

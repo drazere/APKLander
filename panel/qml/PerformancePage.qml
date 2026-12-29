@@ -10,7 +10,8 @@ import io.github.drazere.apklander
 FormCard.FormCardPage {
     id: page
 
-    readonly property bool staysAwake: Daemon.settings["hibernation.after"] === "never"
+    readonly property bool canSleep: Daemon.settings["hibernation.sleep_after"] !== "never" || Daemon.settings["hibernation.sleep_on_battery"] === true
+    readonly property bool isAppOpen: Object.values(Daemon.apps).some(app => app.open)
 
     title: qsTr("Performance")
 
@@ -18,19 +19,44 @@ FormCard.FormCardPage {
         return qsTr("%1 GB").arg((bytes / 1024 ** 3).toLocaleString(Qt.locale(), "f", 1));
     }
 
-    function afterMinutes(minutes: var): string {
-        if (minutes === 1) {
-            return qsTr("After 1 minute without an app");
+    actions: [
+        Kirigami.Action {
+            text: qsTr("Sleep now")
+            icon.name: "system-suspend-symbolic"
+            tooltip: page.isAppOpen ? qsTr("Close your Android apps first") : qsTr("Pause Android until you open an app")
+            enabled: Daemon.android === "running" && !page.isAppOpen && !Daemon.usage.asleep
+            onTriggered: Daemon.sleep()
+        },
+        Kirigami.Action {
+            text: qsTr("Hibernate now")
+            icon.name: "system-suspend-hibernate-symbolic"
+            tooltip: page.isAppOpen ? qsTr("Close your Android apps first") : qsTr("Pause Android and move its memory to swap")
+            enabled: Daemon.android === "running" && !page.isAppOpen
+            onTriggered: Daemon.hibernate()
+        },
+        Kirigami.Action {
+            text: qsTr("Start Android")
+            icon.name: "media-playback-start-symbolic"
+            visible: Daemon.android === "stopped"
+            onTriggered: Daemon.startAndroid()
+        },
+        Kirigami.Action {
+            text: qsTr("Stop Android")
+            icon.name: "system-shutdown-symbolic"
+            tooltip: qsTr("Free everything it uses. The next app starts it again")
+            visible: Daemon.android !== "stopped"
+            enabled: Daemon.android === "running"
+            onTriggered: page.isAppOpen ? confirmStop.open() : Daemon.stopAndroid()
         }
-        if (minutes === 60) {
-            return qsTr("After 1 hour without an app");
-        }
-        const text = minutes % 60 ? qsTr("After %1 minutes without an app") : qsTr("After %1 hours without an app");
-        return text.arg(minutes % 60 ? minutes : minutes / 60);
-    }
+    ]
 
-    function times(minutes: var): var {
-        return minutes.map(value => ({ text: afterMinutes(value), value }));
+    Confirm {
+        id: confirmStop
+        title: qsTr("Stop Android?")
+        subtitle: qsTr("This closes all open Android apps. What you haven't saved in them may be lost.")
+        action: qsTr("Stop Android")
+        actionIcon: "system-shutdown-symbolic"
+        onConfirmed: Daemon.stopAndroid()
     }
 
     Timer {
@@ -88,30 +114,53 @@ FormCard.FormCardPage {
         text: qsTr("All of Android shares these cores, and a change applies right away, also to apps that are open. Fewer keep the computer cooler and faster for other programs, but games may stutter. Apps that show details about the processor may still list all cores.")
     }
     FormCard.FormHeader {
-        title: qsTr("Hibernation")
+        title: qsTr("While no app is open")
     }
     FormCard.FormCard {
-        SettingChoice {
-            text: qsTr("Move Android's memory to swap")
-            key: "hibernation.after"
-            describe: page.afterMinutes
-            choices: page.times([5, 10, 30, 60]).concat({ text: qsTr("Never, keep Android awake"), value: "never" })
+        TimeChoice {
+            text: qsTr("Sleep")
+            key: "hibernation.sleep_after"
+            minutes: [0, 1, 5, 15, 30, 60]
+            rightAway: qsTr("As soon as the last app closes")
+            after: qsTr("After %1 without an app")
+            never: qsTr("Never, keep Android awake")
+        }
+        FormCard.FormDelegateSeparator {
+            visible: onBattery.visible
+        }
+        SettingSwitch {
+            id: onBattery
+            text: qsTr("On battery, sleep right away")
+            key: "hibernation.sleep_on_battery"
+            visible: Daemon.hasBattery || current
         }
         FormCard.FormDelegateSeparator {}
-        SettingChoice {
+        TimeChoice {
+            text: qsTr("Move Android's memory to swap")
+            key: "hibernation.after"
+            enabled: Daemon.state === Daemon.Running && !Daemon.fixed.includes(key) && page.canSleep
+            minutes: [0, 5, 10, 30, 60]
+            rightAway: qsTr("As soon as it sleeps")
+            after: qsTr("After %1 of sleep")
+            never: qsTr("Never")
+        }
+        FormCard.FormDelegateSeparator {}
+        TimeChoice {
             text: qsTr("Stop Android")
             key: "hibernation.stop_after"
-            enabled: Daemon.state === Daemon.Running && !Daemon.fixed.includes(key) && !page.staysAwake
-            describe: page.afterMinutes
-            choices: page.times([30, 60, 180, 480]).concat({ text: qsTr("Never"), value: "never" })
+            enabled: Daemon.state === Daemon.Running && !Daemon.fixed.includes(key) && page.canSleep
+            minutes: [0, 30, 60, 180, 480]
+            rightAway: qsTr("As soon as it sleeps")
+            after: qsTr("After %1 of sleep")
+            never: qsTr("Never")
         }
     }
     FormCard.FormSectionText {
-        text: page.staysAwake
-            ? qsTr("Android stays awake without an open app, so messages arrive at any time. This takes more memory and battery.")
-            : qsTr("Android sleeps while no app is open, so messages only arrive once you open one. To get them at any time, choose Never. While it sleeps, it still takes up memory. Moving that to swap makes room for other programs, and the next app takes about a second longer to open. Stopping Android frees everything, but the next app then has to wait until Android has started.")
+        text: page.canSleep
+            ? qsTr("Sleeping pauses all apps, so messages only arrive once you open one. To get them at any time, choose Never. While Android sleeps, it still takes up memory. Moving that to swap makes room for other programs, and the next app takes about a second longer to open. Stopping Android frees everything, but the next app then has to wait until Android has started.")
+            : qsTr("Android stays awake, so messages arrive at any time. This takes more memory and battery.")
     }
     FixedNote {
-        keys: ["performance.cores", "hibernation.after", "hibernation.stop_after"]
+        keys: ["performance.cores", "hibernation.sleep_after", "hibernation.sleep_on_battery", "hibernation.after", "hibernation.stop_after"]
     }
 }

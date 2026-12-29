@@ -4,6 +4,7 @@ package io.github.drazere.apklander.bridge
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.util.Log
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -52,13 +53,20 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
     )
     private val settings = Settings(system, { name, value -> handler.post { set(name, value) } }) { handler.post(listApps) }
 
-    /** Also while no app is open, so that messages arrive. */
-    private var staysAwake = false
+    /** Minutes without an app until Android sleeps. It stays awake if this is null, so that messages arrive. */
+    private var sleepAfter: Int? = null
+
+    /** Since when nothing needs Android, or null while something does. In the time that [Handler] uses. */
+    private var idleSince: Long? = null
+    private var sleepsAt = 0L
 
     /** Installing can take minutes, and nothing else should wait for that. */
     private val installer = Executors.newSingleThreadExecutor()
     private val appFiles = AppFiles(system)
     private var filesInWork = 0
+
+    /** Requests that haven't been answered. Android shouldn't sleep before that. */
+    private var requestsInWork = 0
 
     init {
         system.onTaskRemoved { closeEndedWindowsSoon() }
@@ -78,9 +86,9 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
             "notifications" -> notifications.isOn = on
             "notification_sounds" -> notifications.hasSound = on
             "muted_apps" -> notifications.mutedApps = value.split(' ').toSet()
-            "stay_awake" -> {
-                staysAwake = on
-                if (on) system.keepScreenOn(true) else allowSleep()
+            "sleep_after" -> {
+                sleepAfter = value.toIntOrNull()
+                planSleep()
             }
         }
     }
@@ -90,6 +98,8 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
         log("daemon connected")
         handler.post {
             connection = Connection(fd).also { it.hello() }
+            idleSince = null
+            allowSleep()
             worker.execute {
                 settings.useKeyboard()?.let { log("can't use APKLander's keyboard: $it") }
                 system.becomeCompanion()
@@ -119,7 +129,8 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
             windows.keys.toList().forEach(::close)
             connection = null
             notifications.isOn = false
-            set("stay_awake", "false")
+            // Another daemon will say it again. Without one, nothing needs Android.
+            set("sleep_after", "1")
             Native.close(fd)
         }
     }
@@ -230,9 +241,15 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
     }
 
     /** Does something slow and then answers the request with what went wrong, if anything. */
-    private fun work(connection: Connection, request: Int, action: () -> String?) = worker.execute {
-        val error = attempt(action)
-        handler.post { if (this.connection === connection) connection.done(request, error) }
+    private fun work(connection: Connection, request: Int, action: () -> String?) {
+        requestsInWork++
+        worker.execute {
+            val error = attempt(action)
+            handler.post {
+                requestsInWork--
+                if (this.connection === connection) connection.done(request, error)
+            }
+        }
     }
 
     private fun attempt(action: () -> String?): String? = try {
@@ -245,7 +262,7 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
     /** Like [work], for what can take minutes. The action gets a way to tell the daemon how it's going. */
     private fun install(connection: Connection, request: Int, action: (tell: (Connection.() -> Unit) -> Unit) -> String?) {
         filesInWork++
-        system.keepScreenOn(true)
+        stayAwake()
         val tell = { message: Connection.() -> Unit ->
             handler.post { if (this.connection === connection) connection.message() }
             Unit
@@ -271,7 +288,7 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
             return connection.failed(id, "$packageName isn't installed")
         }
         // First, because Android could be frozen at any moment until then.
-        system.keepScreenOn(true)
+        stayAwake()
         val window = AppWindow(id, connection, system, handler, width, height, dpi)
         windows[id] = window
         connection.opened(id, window.displayId, label)
@@ -313,13 +330,39 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
         allowSleep()
     }
 
+    private fun stayAwake() {
+        idleSince = null
+        handler.removeCallbacks(sleep)
+        system.keepScreenOn(true)
+    }
+
     private fun allowSleep() {
-        if (windows.isEmpty() && filesInWork == 0 && !staysAwake) system.keepScreenOn(false)
+        if (windows.isNotEmpty() || filesInWork > 0 || idleSince != null) return
+        idleSince = SystemClock.uptimeMillis()
+        planSleep()
+    }
+
+    private fun planSleep() {
+        val idleSince = idleSince ?: return
+        handler.removeCallbacks(sleep)
+        system.keepScreenOn(true)
+        val minutes = sleepAfter ?: return
+        // Apps save things when they close, and the daemon may have more to do.
+        sleepsAt = maxOf(idleSince + minutes * 60_000L, SystemClock.uptimeMillis() + MIN_AWAKE_MS)
+        handler.postAtTime(sleep, sleepsAt)
+    }
+
+    private val sleep = Runnable {
+        // If this is late, Android was frozen in between and has just been woken up for something.
+        val isLate = SystemClock.uptimeMillis() > sleepsAt + LATE_MS
+        if (isLate || requestsInWork > 0) planSleep() else system.sleep()
     }
 
     private companion object {
         val TYPES_WITH_FILE = setOf(13, 18)
         const val ENDED_DELAY_MS = 300L
+        const val MIN_AWAKE_MS = 5000L
+        const val LATE_MS = 1000L
         const val APPS_DELAY_MS = 500L
     }
 }
