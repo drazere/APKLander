@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 async-channel = "2"
+cosmic-text = "0.17"
 kbvm = { version = "0.2", default-features = false, features = ["compose"] }
 libc = "0.2"
 rustix = { version = "1", features = ["event", "fs", "net", "param", "pipe", "process"] }

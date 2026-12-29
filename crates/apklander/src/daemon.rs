@@ -26,7 +26,8 @@ use crate::{
         SAVE_MEMORY, SETTINGS, SLEEP_AFTER, SLEEP_ON_BATTERY, STOP_AFTER, SYSTEM_APPS, VIDEO, Value,
     },
     dbus::{self, AppInfo, Command, Commands, DescribedFile, Reply, Rest, Work},
-    desktop, files,
+    desktop::{self, Setting},
+    files,
     hibernation::{Hibernation, Step, Times},
     keys,
     launcher::{self, Launcher},
@@ -40,7 +41,7 @@ use crate::{
     shrink::{self, Level, Shrinker},
     waydroid::{self, Limit},
     wayland::Wayland,
-    window::{Backend, Clip, Event, Key, KeyAction, TouchPhase, WindowId},
+    window::{Backend, Clip, Event, Key, KeyAction, Style, TouchPhase, WindowId},
 };
 
 const BUTTON_LEFT: u32 = 0x110;
@@ -100,6 +101,8 @@ struct Daemon {
     config_changes: OwnedFd,
     /// Unknown until the desktop has answered.
     desktop_is_dark: Option<bool>,
+    /// How the desktop wants them.
+    title_bars: Style,
     /// What Android's settings were last set to.
     applied: HashMap<&'static str, String>,
     /// Everything that is installed. Empty until Android has said it.
@@ -222,8 +225,8 @@ pub fn run() -> Result<()> {
     // Last, because this tells systemd that nothing went wrong.
     let commands = dbus::serve()?;
     let queue = commands.queue();
-    desktop::watch_dark(move |dark| {
-        queue.push(Command::DesktopIsDark(dark));
+    desktop::watch(move |setting| {
+        queue.push(Command::Desktop(setting));
     });
     let queue = commands.queue();
     let notifier = Notifier::start(move |reaction| {
@@ -242,6 +245,7 @@ pub fn run() -> Result<()> {
         config,
         config_changes,
         desktop_is_dark: None,
+        title_bars: Style::default(),
         applied: HashMap::new(),
         packages: Arc::default(),
         limiter: waydroid::limiter(),
@@ -666,8 +670,12 @@ impl Daemon {
                 self.commands.announce("AppsChanged");
             }
             Command::App { package, action, reply } => self.act_on_app(&package, action, reply),
-            Command::DesktopIsDark(dark) => {
-                self.desktop_is_dark = Some(dark);
+            Command::Desktop(setting) => {
+                match setting {
+                    Setting::Dark(dark) => self.desktop_is_dark = Some(dark),
+                    Setting::Buttons(buttons) => self.title_bars.buttons = Some(buttons),
+                    Setting::Font(font) => self.title_bars.font = Some(font),
+                }
                 self.apply_settings();
             }
             Command::Notification(reaction) => self.notification_used(reaction),
@@ -845,6 +853,8 @@ impl Daemon {
     /// Tells Android about settings that changed.
     fn apply_settings(&mut self) {
         self.backend.watch_clipboard(self.shares_clipboard("to_apps"));
+        self.title_bars.dark = self.is_dark().unwrap_or(false);
+        self.backend.set_style(self.title_bars.clone());
         if !self.is_running() {
             return;
         }

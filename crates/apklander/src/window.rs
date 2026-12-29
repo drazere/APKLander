@@ -126,6 +126,16 @@ pub enum TouchPhase {
     Cancel,
 }
 
+/// How title bars look, on desktops where we have to draw them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Style {
+    pub dark: bool,
+    /// Which buttons there are, the way GNOME writes it: "appmenu:minimize,close".
+    pub buttons: Option<String>,
+    /// Name and size, for example "Adwaita Sans 11".
+    pub font: Option<String>,
+}
+
 pub trait Backend {
     /// Waits until there are new events, one of `others` is readable, or time runs out. Returns which of
     /// `others` are readable.
@@ -141,6 +151,9 @@ pub trait Backend {
     fn place(&mut self, window: WindowId, dark: bool) -> bool;
 
     fn set_title(&mut self, window: WindowId, title: &str);
+
+    /// Used for title bars, if the backend draws any.
+    fn set_style(&mut self, style: Style);
 
     /// Brings a visible window to the front. The desktop only allows it with a token it gave out for a click
     /// or key press. Without one it may just highlight the window.

@@ -22,6 +22,7 @@ use zbus::{
 use crate::{
     Result, android,
     config::Value,
+    desktop::Setting,
     launcher::App,
     media::Wish,
     notifications::Reaction,
@@ -118,7 +119,7 @@ pub enum Command {
     Fixed {
         reply: Reply<Vec<String>>,
     },
-    DesktopIsDark(bool),
+    Desktop(Setting),
     Notification(Reaction),
     Android(android::Outcome),
 }

@@ -2,6 +2,8 @@
 //! The Wayland window backend.
 
 mod clipboard;
+mod frame;
+mod paint;
 
 use std::{
     collections::HashMap,
@@ -70,12 +72,20 @@ use wayland_protocols::{
 use crate::{
     Result, files,
     keyboard::Keyboard,
-    wayland::clipboard::Clipboard,
-    window::{Backend, Buffer, BufferId, Clip, Event, KeyAction, TouchPhase, WindowId},
+    wayland::{
+        clipboard::Clipboard,
+        frame::{Frame, FramePointer, Frames, PieceOf, TitleClick, WindowState},
+        paint::Button,
+    },
+    window::{Backend, Buffer, BufferId, Clip, Event, KeyAction, Style, TouchPhase, WindowId},
 };
 
 /// Used when the compositor leaves the size to us. Shaped like a phone.
 const DEFAULT_SIZE: (i32, i32) = (450, 800);
+
+/// Linux input event codes.
+const LEFT_BUTTON: u32 = 0x110;
+const RIGHT_BUTTON: u32 = 0x111;
 
 /// What a window shows until the app does. Similar to what Android uses.
 const EMPTY_LIGHT: u32 = 0xFFFA_FAFA;
@@ -88,7 +98,10 @@ pub struct Wayland {
 }
 
 struct State {
+    queue: QueueHandle<State>,
     globals: Globals,
+    /// Only there if the desktop leaves title bars to us.
+    frames: Option<Frames>,
     windows: HashMap<WindowId, Window>,
     seats: Vec<Seat>,
     input: Input,
@@ -115,8 +128,14 @@ struct Window {
     viewport: WpViewport,
     fractional_scale: Option<WpFractionalScaleV1>,
     decoration: Option<ZxdgToplevelDecorationV1>,
-    /// In the compositor's units. Takes effect with the next `xdg_surface.configure`.
+    frame: Option<Frame>,
+    state: WindowState,
+    /// Of the app, without a title bar. In the compositor's units. Takes effect with the next `xdg_surface.configure`.
     size: (i32, i32),
+    /// The size to go back to when the window isn't maximized any more, in case the compositor doesn't say.
+    free_size: (i32, i32),
+    /// How much room there is, if the compositor says so.
+    bounds: Option<(i32, i32)>,
     /// Whether the compositor has decided on the size, or leaves it to us so far.
     size_known: bool,
     configured: bool,
@@ -147,6 +166,11 @@ struct Input {
     /// The key being held, and when it repeats next.
     repeating: Option<(u32, Instant)>,
     pointer_window: Option<WindowId>,
+    /// The mouse on a title bar or an edge that we have drawn.
+    frame: Option<FramePointer>,
+    /// The finger on a button of such a title bar.
+    frame_touch: Option<(i32, PieceOf, Button)>,
+    title_click: Option<TitleClick>,
     scroll: Scroll,
     /// Which window each finger is on.
     touches: HashMap<i32, WindowId>,
@@ -200,8 +224,15 @@ impl Wayland {
         let (globals, queue) = registry_queue_init::<State>(&connection)?;
         let qh = queue.handle();
         let clipboard = Clipboard::new(globals.bind(&qh, 1..=3, ()).ok());
+        let bound = Globals::bind(&globals, &qh)?;
+        let frames = match bound.decorations {
+            Some(_) => None,
+            None => globals.bind(&qh, 1..=1, ()).ok().map(Frames::new),
+        };
         let state = State {
-            globals: Globals::bind(&globals, &qh)?,
+            queue: qh.clone(),
+            globals: bound,
+            frames,
             windows: HashMap::new(),
             seats: globals.contents().with_list(|list| {
                 list.iter()
@@ -299,6 +330,10 @@ impl Backend for Wayland {
         let toplevel = xdg_surface.get_toplevel(qh, id);
         toplevel.set_title(title.into());
         toplevel.set_app_id(app_id.into());
+        let frame = self.state.frames.as_ref().map(|frames| {
+            let window = (id, &surface, &toplevel);
+            Frame::new(frames, &globals.compositor, &globals.viewporter, window, title, qh)
+        });
         let decoration = globals.decorations.as_ref().map(|manager| {
             let decoration = manager.get_toplevel_decoration(&toplevel, qh, ());
             decoration.set_mode(Mode::ServerSide);
@@ -311,7 +346,11 @@ impl Backend for Wayland {
                 .as_ref()
                 .map(|manager| manager.get_fractional_scale(&surface, qh, id)),
             decoration,
+            frame,
+            state: WindowState::default(),
             size: DEFAULT_SIZE,
+            free_size: DEFAULT_SIZE,
+            bounds: None,
             size_known: false,
             configured: false,
             scale: 1.0,
@@ -355,9 +394,21 @@ impl Backend for Wayland {
     }
 
     fn set_title(&mut self, id: WindowId, title: &str) {
-        if let Some(window) = self.state.windows.get(&id) {
+        if let Some(window) = self.state.windows.get_mut(&id) {
             window.toplevel.set_title(title.into());
+            if let Some(frame) = &mut window.frame {
+                frame.set_title(title);
+            }
         }
+        self.state.redraw(id);
+    }
+
+    fn set_style(&mut self, style: Style) {
+        if let Some(frames) = &mut self.state.frames {
+            frames.set_style(&style);
+        }
+        let windows: Vec<_> = self.state.windows.keys().copied().collect();
+        windows.into_iter().for_each(|id| self.state.redraw(id));
     }
 
     fn activate(&mut self, id: WindowId, token: Option<&str>) {
@@ -425,6 +476,50 @@ impl Backend for Wayland {
 }
 
 impl Window {
+    /// Draws the title bar and the edges, if they are ours. They appear with the next commit. Returns whether
+    /// anything has changed.
+    fn draw_frame(
+        &mut self,
+        frames: Option<&mut Frames>,
+        globals: &Globals,
+        qh: &QueueHandle<State>,
+    ) -> bool {
+        let (Some(frame), Some(frames)) = (&mut self.frame, frames) else {
+            return false;
+        };
+        let bar = frame.state.bar();
+        self.xdg_surface.set_window_geometry(0, -bar, self.size.0, self.size.1 + bar);
+        frame.draw(frames, (&globals.compositor, &globals.shm), self.size, self.scale, qh)
+    }
+
+    /// Whether something is attached to the surface, so that it's visible.
+    fn has_content(&self) -> bool {
+        self.empty.is_some() || !self.buffers.is_empty()
+    }
+
+    /// Takes the size and state that the compositor wants.
+    fn configure(&mut self, (width, height): (i32, i32), state: WindowState) {
+        let bar = if self.frame.is_some() { state.bar() } else { 0 };
+        self.size_known |= width > 0 && height > 0;
+        // Zero means that the size is up to us, so it stays as it is, or as it was before the compositor chose it.
+        let own = if self.state.is_fitted() && !state.is_fitted() { self.free_size } else { self.size };
+        let own = match self.bounds {
+            Some(bounds) if !self.size_known => (own.0.min(bounds.0), own.1.min(bounds.1 - bar)),
+            _ => own,
+        };
+        self.size = (
+            if width > 0 { width } else { own.0.max(1) },
+            if height > 0 { (height - bar).max(1) } else { own.1.max(1) },
+        );
+        if !state.is_fitted() {
+            self.free_size = self.size;
+        }
+        self.state = state;
+        if let Some(frame) = &mut self.frame {
+            frame.state = state;
+        }
+    }
+
     fn present(&mut self, id: WindowId, buffer: BufferId, qh: &QueueHandle<State>) {
         let Some(known) = self.buffers.get_mut(&buffer) else {
             return;
@@ -478,6 +573,9 @@ impl Window {
         if let Some(decoration) = self.decoration {
             decoration.destroy();
         }
+        if let Some(frame) = self.frame {
+            frame.destroy();
+        }
         self.viewport.destroy();
         self.toplevel.destroy();
         self.xdg_surface.destroy();
@@ -486,6 +584,25 @@ impl Window {
 }
 
 impl State {
+    /// Shows a window's title bar as it should be now.
+    fn redraw(&mut self, id: WindowId) {
+        if let Some(window) = self.windows.get_mut(&id)
+            && window.configured
+            && window.draw_frame(self.frames.as_mut(), &self.globals, &self.queue)
+            && window.has_content()
+        {
+            window.surface.commit();
+        }
+    }
+
+    fn set_cursor(&self, pointer: &WlPointer, serial: u32, shape: Shape) {
+        if let Some(manager) = &self.globals.cursor_shape {
+            let device = manager.get_pointer(pointer, &self.queue, ());
+            device.set_shape(serial, shape);
+            device.destroy();
+        }
+    }
+
     fn set_scale(&mut self, id: WindowId, scale: f64) {
         let Some(window) = self.windows.get_mut(&id) else {
             return;
@@ -496,6 +613,7 @@ impl State {
             if window.configured {
                 self.events.push(window.resized(id));
             }
+            self.redraw(id);
         }
     }
 
@@ -614,14 +732,14 @@ impl Dispatch<XdgToplevel, WindowId> for State {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            xdg_toplevel::Event::Configure { width, height, .. } => {
+            xdg_toplevel::Event::Configure { width, height, states } => {
                 if let Some(window) = state.windows.get_mut(id) {
-                    window.size_known |= width > 0 && height > 0;
-                    // Zero means that the size is up to us, so it stays as it is.
-                    window.size = (
-                        if width > 0 { width } else { window.size.0 },
-                        if height > 0 { height } else { window.size.1 },
-                    );
+                    window.configure((width, height), WindowState::parse(&states));
+                }
+            }
+            xdg_toplevel::Event::ConfigureBounds { width, height } => {
+                if let Some(window) = state.windows.get_mut(id) {
+                    window.bounds = (width > 0 && height > 0).then_some((width, height));
                 }
             }
             xdg_toplevel::Event::Close => state.events.push(Event::CloseRequested { window: *id }),
@@ -647,7 +765,8 @@ impl Dispatch<XdgSurface, WindowId> for State {
         };
         xdg_surface.ack_configure(serial);
         window.configured = true;
-        if window.empty.is_some() || !window.buffers.is_empty() {
+        window.draw_frame(state.frames.as_mut(), &state.globals, &state.queue);
+        if window.has_content() {
             // Stretches the last frame until the app has drawn one in the new size.
             window.viewport.set_destination(window.size.0, window.size.1);
             window.surface.commit();
@@ -850,30 +969,40 @@ impl Dispatch<WlPointer, ()> for State {
         event: wl_pointer::Event,
         _: &(),
         _: &Connection,
-        qh: &QueueHandle<Self>,
+        _: &QueueHandle<Self>,
     ) {
         match event {
             wl_pointer::Event::Enter { serial, surface, surface_x, surface_y } => {
                 state.input.pointer_window = window_of(&surface);
-                if let Some(manager) = &state.globals.cursor_shape {
-                    let device = manager.get_pointer(pointer, qh, ());
-                    device.set_shape(serial, Shape::Default);
-                    device.destroy();
-                }
+                let piece = surface.data::<PieceOf>();
+                let shape = piece.and_then(|piece| state.frame_entered(*piece, surface_x, surface_y, serial));
+                state.set_cursor(pointer, serial, shape.unwrap_or(Shape::Default));
                 state.pointer_moved(surface_x, surface_y);
             }
             wl_pointer::Event::Leave { .. } => {
+                state.frame_left();
                 if let Some(window) = state.input.pointer_window.take() {
                     state.events.push(Event::PointerLeft { window });
                 }
             }
             wl_pointer::Event::Motion { surface_x, surface_y, .. } => {
+                if let Some((serial, shape)) = state.frame_pointed(surface_x, surface_y) {
+                    state.set_cursor(pointer, serial, shape);
+                }
                 state.pointer_moved(surface_x, surface_y)
             }
-            wl_pointer::Event::Button { serial, button, state: WEnum::Value(button_state), .. } => {
+            wl_pointer::Event::Button { serial, time, button, state: WEnum::Value(button_state) } => {
                 state.input.serial = serial;
-                if let Some(window) = state.input.pointer_window {
-                    let pressed = button_state == wl_pointer::ButtonState::Pressed;
+                let pressed = button_state == wl_pointer::ButtonState::Pressed;
+                if state.input.frame.is_some() {
+                    let seat = state.seats.iter().find(|seat| seat.pointer.as_ref() == Some(pointer));
+                    let Some(seat) = seat.map(|seat| seat.seat.clone()) else { return };
+                    match button {
+                        LEFT_BUTTON => state.frame_clicked(&seat, serial, time, pressed),
+                        RIGHT_BUTTON if pressed => state.frame_menu(&seat, serial),
+                        _ => {}
+                    }
+                } else if let Some(window) = state.input.pointer_window {
                     state.events.push(Event::Button { window, button, pressed });
                 }
             }
@@ -904,23 +1033,33 @@ impl Dispatch<WlPointer, ()> for State {
 impl Dispatch<WlTouch, ()> for State {
     fn event(
         state: &mut Self,
-        _: &WlTouch,
+        touch: &WlTouch,
         event: wl_touch::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
         let (id, phase, position) = match event {
-            wl_touch::Event::Down { serial, surface, id, x, y, .. } => {
+            wl_touch::Event::Down { serial, time, surface, id, x, y } => {
                 state.input.serial = serial;
+                if let Some(piece) = surface.data::<PieceOf>() {
+                    let seat = state.seats.iter().find(|seat| seat.touch.as_ref() == Some(touch));
+                    let Some(seat) = seat.map(|seat| seat.seat.clone()) else { return };
+                    return state.frame_touched(*piece, id, (x, y), &seat, time);
+                }
                 let Some(window) = window_of(&surface) else { return };
                 state.input.touches.insert(id, window);
                 (id, TouchPhase::Down, (x, y))
             }
+            wl_touch::Event::Motion { id, x, y, .. } if state.frame_touch_moved(id, x, y) => return,
             wl_touch::Event::Motion { id, x, y, .. } => (id, TouchPhase::Move, (x, y)),
+            wl_touch::Event::Up { id, .. } if state.frame_touch_ended(id, true) => return,
             // Android lifts the finger where it last was, whatever position is given here.
             wl_touch::Event::Up { id, .. } => (id, TouchPhase::Up, (0.0, 0.0)),
-            wl_touch::Event::Cancel => return state.cancel_touches(),
+            wl_touch::Event::Cancel => {
+                state.frame_touch_cancelled();
+                return state.cancel_touches();
+            }
             _ => return,
         };
         let Some(&window) = state.input.touches.get(&id) else {

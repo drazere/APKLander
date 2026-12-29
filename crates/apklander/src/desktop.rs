@@ -11,8 +11,10 @@ use zbus::{
     zvariant::{OwnedValue, Value},
 };
 
-const NAMESPACE: &str = "org.freedesktop.appearance";
-const KEY: &str = "color-scheme";
+const COLORS: (&str, &str) = ("org.freedesktop.appearance", "color-scheme");
+/// These two only exist on GNOME.
+const BUTTONS: (&str, &str) = ("org.gnome.desktop.wm.preferences", "button-layout");
+const FONT: (&str, &str) = ("org.gnome.desktop.interface", "font-name");
 const DARK: u32 = 1;
 
 fn settings_portal() -> zbus::Result<Proxy<'static>> {
@@ -24,12 +26,9 @@ fn settings_portal() -> zbus::Result<Proxy<'static>> {
     )
 }
 
-fn read_dark(portal: &Proxy) -> zbus::Result<bool> {
+fn read(portal: &Proxy, (namespace, key): (&str, &str)) -> zbus::Result<OwnedValue> {
     // Desktops with an older portal only have the second one, which wraps the value once more.
-    let value: OwnedValue = portal
-        .call("ReadOne", &(NAMESPACE, KEY))
-        .or_else(|_: zbus::Error| portal.call("Read", &(NAMESPACE, KEY)))?;
-    Ok(number(&value) == Some(DARK))
+    portal.call("ReadOne", &(namespace, key)).or_else(|_: zbus::Error| portal.call("Read", &(namespace, key)))
 }
 
 fn number(value: &Value) -> Option<u32> {
@@ -40,26 +39,58 @@ fn number(value: &Value) -> Option<u32> {
     }
 }
 
-/// Reports whether the desktop asks apps to be dark, now and whenever that changes. Desktops that don't say are
-/// treated as light. Runs in another thread, because the portal can take many seconds to start.
-pub fn watch_dark(report: impl Fn(bool) + Send + 'static) {
+fn text(value: &Value) -> Option<String> {
+    match value {
+        Value::Value(inner) => text(inner),
+        Value::Str(text) => Some(text.to_string()),
+        _ => None,
+    }
+}
+
+/// A setting of the desktop.
+#[derive(Debug, PartialEq)]
+pub enum Setting {
+    /// Whether apps should be dark. Desktops that don't say are treated as light.
+    Dark(bool),
+    /// The buttons in title bars.
+    Buttons(String),
+    Font(String),
+}
+
+impl Setting {
+    fn from(key: (&str, &str), value: &Value) -> Option<Self> {
+        match key {
+            COLORS => Some(Self::Dark(number(value) == Some(DARK))),
+            BUTTONS => text(value).map(Self::Buttons),
+            FONT => text(value).map(Self::Font),
+            _ => None,
+        }
+    }
+}
+
+/// Reports the desktop's settings, now and whenever one of them changes. Runs in another thread, because the portal
+/// can take many seconds to start.
+pub fn watch(report: impl Fn(Setting) + Send + 'static) {
     std::thread::spawn(move || {
         let watch = || -> zbus::Result<()> {
             let portal = settings_portal()?;
             // Before reading, so that no change is missed in between.
             let changes = portal.receive_signal("SettingChanged")?;
-            report(read_dark(&portal).unwrap_or(false));
+            for key in [BUTTONS, FONT] {
+                let setting = read(&portal, key).ok().and_then(|value| Setting::from(key, &value));
+                setting.into_iter().for_each(&report);
+            }
+            let colors = read(&portal, COLORS).ok().and_then(|value| Setting::from(COLORS, &value));
+            report(colors.unwrap_or(Setting::Dark(false)));
             for change in changes {
                 let body = change.body();
                 let (namespace, key, value) = body.deserialize::<(&str, &str, Value)>()?;
-                if (namespace, key) == (NAMESPACE, KEY) {
-                    report(number(&value) == Some(DARK));
-                }
+                Setting::from((namespace, key), &value).into_iter().for_each(&report);
             }
             Ok(())
         };
         if watch().is_err() {
-            report(false);
+            report(Setting::Dark(false));
         }
     });
 }
@@ -133,5 +164,8 @@ mod tests {
         let nested = Value::Value(Box::new(Value::Value(Box::new(Value::U32(1)))));
         assert_eq!(number(&nested), Some(1));
         assert_eq!(number(&Value::from("1")), None);
+        let nested = Value::Value(Box::new(Value::from("appmenu:close")));
+        assert_eq!(Setting::from(BUTTONS, &nested), Some(Setting::Buttons("appmenu:close".into())));
+        assert_eq!(Setting::from(("org.example", "font-name"), &nested), None);
     }
 }

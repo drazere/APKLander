@@ -43,7 +43,6 @@ layout and media keys. Apps made only for ARM phones run too, through a translat
 - A Wayland desktop. X11 doesn't work
 - A graphics card that Waydroid supports. NVIDIA's own driver doesn't work
 - About 1 GB to download Android, or 1.4 GB with Google Play
-- On GNOME, windows have no title bar yet
 - Apps that insist on a certified phone, such as many banking apps, won't work
 - YouTube's own app stops at 1080p, because it uses another decoder
 
