@@ -303,6 +303,26 @@ sudo firewall-cmd --permanent --zone=trusted --add-interface=waydroid0
 sudo firewall-cmd --reload
 ```
 
+### Videos stop playing after a while
+
+A video stays still and has no sound, often after you pause and play it or open another one, and only restarting Android
+helps. This is a [known problem in Waydroid](https://github.com/waydroid/waydroid/issues/2071). Android numbers everything
+it starts, and its sound and video services stop working once these numbers go above 65535. That can take a day, or less
+than 20 minutes. A [fix for Waydroid](https://github.com/waydroid/waydroid/pull/2485) has been proposed.
+
+Restarting Android helps until the numbers are that high again. It closes all Android apps:
+
+```bash
+apklander stop
+```
+
+To keep the numbers low, open an app again and then run this. It lasts until Android stops, so it's needed after each
+start of Android. Before Linux 6.14, it changes the limit for the whole computer, until that restarts.
+
+```bash
+sudo nsenter -t "$(sudo lxc-info -P /var/lib/waydroid/lxc -n waydroid -pH)" -p -- sh -c 'echo 32768 > /proc/sys/kernel/pid_max'
+```
+
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
