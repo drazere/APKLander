@@ -32,6 +32,9 @@ Usage:
   apklander run [--notify] PACKAGE
                           Open an Android app, for example org.videolan.vlc.
                           --notify shows errors as a desktop notification
+  apklander download [--google-play]
+                          Download Android, which is needed once. --google-play chooses the version
+                          with Google's own Play Store and services
   apklander install FILE...
                           Install or update apps from .apk, .xapk, .apks or .apkm files
   apklander add NAME      Download and install one of these, or update it:
@@ -61,6 +64,8 @@ fn main() -> ExitCode {
             dbus::open(package).inspect_err(|error| dbus::notify_error(package, error))
         }
         ["run", package] => dbus::open(package),
+        ["download"] => dbus::download(false),
+        ["download", "--google-play"] => dbus::download(true),
         ["install", files @ ..] if !files.is_empty() => files.iter().try_for_each(|file| install(file)),
         ["add", name] => dbus::change_extra(name, true),
         ["remove", name] => dbus::change_extra(name, false),
@@ -74,7 +79,7 @@ fn main() -> ExitCode {
             Config::load().and_then(|mut config| config.set(key, &config::parse(key, value)?))
         }
         ["status"] => dbus::status().map(|(android, problem)| {
-            println!("Android is {android}");
+            println!("Android is {}", if android == "missing" { "not downloaded" } else { &android });
             if !problem.is_empty() {
                 println!("{problem}");
             }

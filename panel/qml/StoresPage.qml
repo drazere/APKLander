@@ -14,18 +14,23 @@ FormCard.FormCardPage {
         Layout.topMargin: Kirigami.Units.gridUnit
         visible: Daemon.android !== "running"
         FormCard.FormTextDelegate {
-            text: Daemon.android === "starting" ? qsTr("Android is starting…") : Daemon.android === "downloading" ? qsTr("Android is being downloaded…") : qsTr("Android isn't running")
-            description: Daemon.problem
+            text: Daemon.android === "starting" ? qsTr("Android is starting…") : Daemon.android === "downloading" ? qsTr("Android is being downloaded…") : isMissing ? qsTr("Android isn't downloaded yet") : qsTr("Android isn't running")
+            description: isMissing ? Daemon.downloadProblem : Daemon.problem
+            readonly property bool isMissing: Daemon.android === "missing"
         }
         FormCard.FormDelegateSeparator { visible: start.visible }
         FormCard.FormButtonDelegate {
             id: start
             visible: Daemon.android !== "starting" && Daemon.android !== "downloading"
-            text: qsTr("Start")
-            icon.name: "media-playback-start-symbolic"
+            readonly property bool isMissing: Daemon.state !== Daemon.Stopped && Daemon.android === "missing"
+            text: isMissing ? qsTr("Download Android…") : qsTr("Start")
+            icon.name: isMissing ? "download-symbolic" : "media-playback-start-symbolic"
             // Asking the daemon for anything starts it.
-            onClicked: Daemon.state === Daemon.Stopped ? Daemon.load() : Daemon.startAndroid()
+            onClicked: isMissing ? download.open() : Daemon.state === Daemon.Stopped ? Daemon.load() : Daemon.startAndroid()
         }
+    }
+    DownloadAndroid {
+        id: download
     }
 
     ExtraCard {

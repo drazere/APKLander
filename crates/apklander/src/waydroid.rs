@@ -3,7 +3,7 @@
 
 use std::{
     collections::HashMap,
-    fs,
+    env, fs,
     path::{Path, PathBuf},
     process::{self, Stdio},
     sync::mpsc,
@@ -15,6 +15,7 @@ use zbus::{
     blocking::{Connection, MessageIterator, Proxy, fdo::DBusProxy},
     proxy::MethodFlags,
     zvariant::DynamicDeserialize,
+    zvariant::OwnedObjectPath,
 };
 
 use crate::{Result, dbus::Reply};
@@ -25,6 +26,8 @@ const BRIDGE_SERVICE: &str = "/var/lib/waydroid/overlay/system/etc/init/apklande
 /// The name of Waydroid's service on the system bus, and the part of it that downloads Android.
 const SERVICE: &str = "id.waydro.Container";
 const INITIALIZER: &str = "/Initializer";
+
+const SYSTEMD: &str = "org.freedesktop.systemd1";
 
 /// The kernel's group for everything in Android.
 const GROUP: &str = "/sys/fs/cgroup/lxc.payload.waydroid";
@@ -55,6 +58,30 @@ fn custom_bridge() -> Option<PathBuf> {
 
 pub fn bridge_is_installed() -> bool {
     custom_bridge().is_some() || Path::new(BRIDGE_SERVICE).exists()
+}
+
+/// Whether Waydroid has an Android. Its service knows that too, but only answers once it has started.
+pub fn is_downloaded() -> bool {
+    Path::new("/var/lib/waydroid/waydroid_base.prop").exists()
+}
+
+/// Why Waydroid couldn't start Android, as far as that's visible from here.
+pub fn why_not_started() -> &'static str {
+    // On Arch, an update removes the drivers of the running kernel. Those that weren't needed until then, such as the
+    // ones for Waydroid's network, can't be loaded any more.
+    let drivers = Path::new("/usr/lib/modules");
+    let release = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    if drivers.exists() && !drivers.join(release.trim()).exists() {
+        return "Linux was updated since this computer started. Restart it, so that Android can start";
+    }
+    // Waydroid gives Android this socket, and doesn't start without it.
+    let folder = env::var_os("PULSE_RUNTIME_PATH").map(PathBuf::from);
+    let folder = folder.or_else(|| Some(PathBuf::from(env::var_os("XDG_RUNTIME_DIR")?).join("pulse")));
+    if folder.is_some_and(|folder| !folder.join("native").exists()) {
+        return "Android needs a sound service, and none is running. If pipewire-pulse or pulseaudio was just installed, \
+                log out and in again. Otherwise install one of them";
+    }
+    "Waydroid couldn't start Android. To see why, run: waydroid session start"
 }
 
 /// The folder for the user's application data.
@@ -183,20 +210,34 @@ pub fn check_replaceable() -> Result<()> {
     if let Some(folder) = FIXED_IMAGES.iter().find(|folder| Path::new(folder).exists()) {
         return Err(format!("Android comes from {folder} on this computer, so it can't be replaced").into());
     }
-    let disk = rustix::fs::statvfs("/var/lib/waydroid")?;
+    check_space()
+}
+
+fn check_space() -> Result<()> {
+    // Waydroid only creates its folder with the first download.
+    let disk = rustix::fs::statvfs("/var/lib/waydroid").or_else(|_| rustix::fs::statvfs("/var/lib"))?;
     if disk.f_bavail * disk.f_frsize < SPACE_NEEDED {
         return Err("This needs 3 GB of free space on the disk with /var/lib/waydroid".into());
     }
     Ok(())
 }
 
-/// Replaces Android with the version that has Google's apps, or with the one that doesn't. Apps and data stay. This
-/// stops Android, and nobody may start it before this has ended, which can take many minutes. Waydroid's service does
-/// the work and has the rights for it.
-pub fn replace_android(google: bool, on_progress: impl Fn(u32)) -> Result<()> {
-    let container = container()?;
-    container.call::<_, _, ()>("Stop", &true).map_err(|error| format!("can't stop Android: {error}"))?;
+/// Downloads Android for the first time, and puts our part into it.
+pub fn download_android(google: bool, on_progress: impl Fn(u32)) -> Result<()> {
+    check_space()?;
+    run_initializer(google, on_progress)?;
+    if bridge_is_installed() { Ok(()) } else { set_up() }
+}
 
+/// Replaces Android with the version that has Google's apps, or with the one that doesn't. Apps and data stay. This
+/// stops Android, and nobody may start it before this has ended, which can take many minutes.
+pub fn replace_android(google: bool, on_progress: impl Fn(u32)) -> Result<()> {
+    container()?.call::<_, _, ()>("Stop", &true).map_err(|error| format!("can't stop Android: {error}"))?;
+    run_initializer(google, on_progress)
+}
+
+/// Waydroid's service does the work and has the rights for it.
+fn run_initializer(google: bool, on_progress: impl Fn(u32)) -> Result<()> {
     // Everything the service says from now on, in order.
     let bus = Connection::system()?;
     let messages = MessageIterator::from(&bus);
@@ -213,8 +254,19 @@ pub fn replace_android(google: bool, on_progress: impl Fn(u32)) -> Result<()> {
         ("vendor_channel", channel("vendor")),
         ("system_type", if google { "GAPPS" } else { "VANILLA" }.into()),
     ]);
-    // With Waydroid's own servers, this doesn't need a password.
-    Proxy::new(&bus, SERVICE, INITIALIZER, "id.waydro.Initializer")?.call::<_, _, ()>("Init", &wanted)?;
+    // With Waydroid's own servers, this doesn't need a password, except on Fedora.
+    let initializer = Proxy::new(&bus, SERVICE, INITIALIZER, "id.waydro.Initializer")?;
+    initializer.call::<_, _, ()>("Init", &wanted).map_err(|error| match error {
+        zbus::Error::MethodError(name, ..) if name.ends_with(".PermissionError") => {
+            let (system, vendor) = (channel("system"), channel("vendor"));
+            let version = if google { " -s GAPPS" } else { "" };
+            format!(
+                "This download needs the password of an administrator. If nothing asks you for it, run: \
+                 sudo waydroid init -c {system} -v {vendor}{version}"
+            )
+        }
+        error => error.to_string(),
+    })?;
 
     let mut last_line = String::new();
     let mut total = None;
@@ -241,12 +293,18 @@ pub fn replace_android(google: bool, on_progress: impl Fn(u32)) -> Result<()> {
             }
             Some("Finished") => return Ok(()),
             Some("Interrupted") => {
-                eprintln!("apklander: Waydroid couldn't replace Android: {last_line}");
+                eprintln!("apklander: Waydroid couldn't download Android: {last_line}");
                 return Err(
                     "The download was interrupted. Check the internet connection and try again".into()
                 );
             }
-            Some("NameOwnerChanged") => return Err("Waydroid's service has stopped. Try again".into()),
+            Some("NameOwnerChanged") => {
+                // This may also have started it, and then there is a new owner.
+                let (_, _, new_owner): (String, String, String) = message.body().deserialize()?;
+                if new_owner.is_empty() {
+                    return Err("Waydroid's service has stopped. Try again".into());
+                }
+            }
             _ => {}
         }
     }
@@ -353,25 +411,64 @@ pub fn stop() -> Result<()> {
     Ok(())
 }
 
+/// Puts our part into Android, and what runs ARM apps. That can include a download, so it can take minutes.
+pub fn set_up() -> Result<()> {
+    const UNIT: &str = "apklander-setup.service";
+    start_service(UNIT, UNIT, true).map_err(|error| {
+        format!("APKLander isn't set up in Android yet, and {error}. Run: sudo apklander-setup install")
+    })?;
+    loop {
+        thread::sleep(Duration::from_millis(200));
+        match unit(UNIT)?.get_property::<String>("ActiveState")?.as_str() {
+            "active" | "activating" | "reloading" | "deactivating" => {}
+            "inactive" if bridge_is_installed() => return Ok(()),
+            _ => {
+                return Err(
+                    "APKLander couldn't be set up in Android. To see why, run: journalctl -u apklander-setup"
+                        .into(),
+                );
+            }
+        }
+    }
+}
+
+/// Whether a service of this computer downloads Android by itself, like the one of the NixOS module, or is about to.
+pub fn is_downloading() -> bool {
+    let check = || -> Result<bool> {
+        let unit = unit("apklander-download.service")?;
+        // It waits for the network first.
+        let (job, _): (u32, OwnedObjectPath) = unit.get_property("Job")?;
+        let state: String = unit.get_property("ActiveState")?;
+        Ok(job != 0 || ["active", "activating"].contains(&&*state))
+    };
+    check().unwrap_or(false)
+}
+
+fn systemd() -> zbus::Result<Proxy<'static>> {
+    let manager = "org.freedesktop.systemd1.Manager";
+    Proxy::new(&Connection::system()?, SYSTEMD, "/org/freedesktop/systemd1", manager)
+}
+
+/// Units that don't exist are "inactive".
+fn unit(name: &str) -> zbus::Result<Proxy<'static>> {
+    let path: OwnedObjectPath = systemd()?.call("LoadUnit", &name)?;
+    Proxy::new(&Connection::system()?, SYSTEMD, path, "org.freedesktop.systemd1.Unit")
+}
+
 /// Starts one of our services that run as root. `file` is the name of its file.
 fn start_service(unit: &str, file: &str, may_ask: bool) -> Result<()> {
-    let systemd = Proxy::new(
-        &Connection::system()?,
-        "org.freedesktop.systemd1",
-        "/org/freedesktop/systemd1",
-        "org.freedesktop.systemd1.Manager",
-    )?;
+    let systemd = systemd()?;
     // Otherwise it would ask for a password first and only then say that the service doesn't exist.
     systemd
         .call_method("GetUnitFileState", &file)
         .map_err(|_| format!("the service for that, {file}, isn't installed"))?;
     let flags = if may_ask { MethodFlags::AllowInteractiveAuth.into() } else { Default::default() };
-    systemd
-        .call_with_flags::<_, _, zbus::zvariant::OwnedObjectPath>("StartUnit", flags, &(unit, "replace"))
-        .map_err(|error| match error {
+    systemd.call_with_flags::<_, _, OwnedObjectPath>("StartUnit", flags, &(unit, "replace")).map_err(
+        |error| match error {
             zbus::Error::MethodError(name, message, _) => message.unwrap_or_else(|| name.to_string()),
             error => error.to_string(),
-        })?;
+        },
+    )?;
     Ok(())
 }
 

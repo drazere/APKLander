@@ -196,7 +196,7 @@ void Daemon::loadExtras()
 
 void Daemon::setProgress(const QString &name, uint percent)
 {
-    if (m_extras.contains(name)) {
+    if (name == u"android"_s || m_extras.contains(name)) {
         m_progress.insert(name, percent / 100.0);
         Q_EMIT progressChanged();
     }
@@ -242,6 +242,17 @@ void Daemon::sleep()
 void Daemon::hibernate()
 {
     call(u"Hibernate"_s, {});
+}
+
+void Daemon::download(bool google)
+{
+    setProgress(u"android"_s, 0);
+    const auto setProblem = [this](const QString &problem) {
+        m_downloadProblem = problem;
+        Q_EMIT statusChanged();
+    };
+    setProblem({});
+    ask(u"Download"_s, {google}, this, [](const QDBusMessage &) {}, setProblem);
 }
 
 void Daemon::stopAndroid()

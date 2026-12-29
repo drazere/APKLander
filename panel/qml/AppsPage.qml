@@ -91,7 +91,13 @@ Kirigami.ScrollablePage {
         Kirigami.LoadingPlaceholder {
             anchors.centerIn: parent
             visible: view.count === 0 && message.isWaiting
-            text: Daemon.android === "downloading" ? qsTr("Android is being downloaded…") : qsTr("Android is starting…")
+            readonly property bool isDownloading: Daemon.android === "downloading"
+            readonly property real progress: isDownloading ? Daemon.progress.android ?? 0 : 0
+            text: !isDownloading ? qsTr("Android is starting…") : progress === 1 ? qsTr("Android is being set up…") : progress > 0 ? qsTr("Android is being downloaded: %1 %").arg(Math.round(progress * 100)) : qsTr("Android is being downloaded…")
+            explanation: isDownloading ? qsTr("This can take some minutes. You can close this window meanwhile.") : ""
+            progressBar.value: progress * 100
+            // Nobody knows how long the rest takes.
+            determinate: progress > 0 && progress < 1
         }
         Kirigami.PlaceholderMessage {
             id: message
@@ -101,10 +107,17 @@ Kirigami.ScrollablePage {
             readonly property bool isWaiting: Daemon.android === "starting" || Daemon.android === "downloading"
             readonly property bool noDaemon: Daemon.state === Daemon.Stopped
             readonly property bool noAndroid: Daemon.android === "stopped"
-            icon.name: noDaemon || noAndroid ? "dialog-warning-symbolic" : "search-symbolic"
-            text: noDaemon ? qsTr("APKLander isn't running") : noAndroid ? qsTr("Android isn't running") : qsTr("No apps found")
-            explanation: Daemon.problem
-            helpfulAction: Kirigami.Action {
+            readonly property bool isMissing: !noDaemon && Daemon.android === "missing"
+            icon.name: isMissing ? "download-symbolic" : noDaemon || noAndroid ? "dialog-warning-symbolic" : "search-symbolic"
+            text: noDaemon ? qsTr("APKLander isn't running") : noAndroid ? qsTr("Android isn't running") : isMissing ? qsTr("Android isn't downloaded yet") : qsTr("No apps found")
+            explanation: !isMissing ? Daemon.problem : Daemon.downloadProblem !== "" ? Daemon.downloadProblem : qsTr("APKLander needs it once, to run your apps.")
+            helpfulAction: message.isMissing ? downloadAction : startAction
+            readonly property Kirigami.Action downloadAction: Kirigami.Action {
+                text: qsTr("Download Android…")
+                icon.name: "download-symbolic"
+                onTriggered: download.open()
+            }
+            readonly property Kirigami.Action startAction: Kirigami.Action {
                 enabled: message.noDaemon || message.noAndroid
                 text: qsTr("Start")
                 icon.name: "media-playback-start-symbolic"
@@ -112,5 +125,9 @@ Kirigami.ScrollablePage {
                 onTriggered: message.noDaemon ? Daemon.load() : Daemon.startAndroid()
             }
         }
+    }
+
+    DownloadAndroid {
+        id: download
     }
 }

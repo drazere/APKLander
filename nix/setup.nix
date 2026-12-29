@@ -30,7 +30,7 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     runHook preInstall
     install -Dm755 -t $out/bin setup/apklander-setup
-    install -Dm644 -t $out/lib/systemd/system data/apklander-cores@.service data/apklander-hibernate.service
+    install -Dm644 -t $out/lib/systemd/system data/apklander-{cores@,hibernate,setup}.service
     install -Dm644 -t $out/share/polkit-1/rules.d data/io.github.drazere.APKLander.rules
     substituteInPlace $out/bin/apklander-setup --subst-var-by bridge ${bridge}
     substituteInPlace $out/lib/systemd/system/* --subst-var-by bindir $out/bin

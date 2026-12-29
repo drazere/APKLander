@@ -1,0 +1,10 @@
+# The daemon starts this once, after the first download of Android or if Waydroid was there before APKLander.
+[Unit]
+Description=Put APKLander and the ARM translator into Android
+
+[Service]
+Type=oneshot
+ExecStart=@bindir@/apklander-setup install --arm-translator auto
+TimeoutStartSec=15min
+PrivateTmp=yes
+ProtectHome=yes

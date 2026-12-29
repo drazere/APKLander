@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = configure ]; then
+	if [ -d /run/systemd/system ]; then
+		systemctl daemon-reload || true
+	fi
+	# Puts the new files into Android, which uses them the next time it starts.
+	apklander-setup update || true
+fi
+
+#DEBHELPER#

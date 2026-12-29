@@ -1,0 +1,25 @@
+Source: apklander
+Section: utils
+Priority: optional
+Maintainer: drazere <https://github.com/drazere>
+Build-Depends: debhelper-compat (= 13), cargo (>= 1.88), rustc (>= 1.88), cmake, extra-cmake-modules, qt6-base-dev, qt6-declarative-dev, libkirigami-dev, kirigami-addons-dev, libkf6colorscheme-dev, libkf6config-dev, libkf6windowsystem-dev
+Standards-Version: 4.7.2
+Homepage: https://github.com/drazere/APKLander
+Rules-Requires-Root: no
+
+Package: apklander
+Architecture: amd64
+Depends: ${misc:Depends}, ${shlibs:Depends}, waydroid (>= 1.6), curl, dbus-user-session | dbus-x11, libx11-data, polkitd, unzip
+Recommends: apklander-settings
+Description: Android apps as normal Linux windows
+ Runs Android apps on a Wayland desktop, each in a window of its own, with its
+ own entry in the menu. Waydroid runs the Android behind it. Most apps for
+ phones are made for ARM processors, and those work too.
+
+Package: apklander-settings
+Architecture: amd64
+Depends: ${misc:Depends}, ${shlibs:Depends}, apklander (= ${binary:Version}), qml6-module-org-kde-kirigami, qml6-module-org-kde-kirigamiaddons-formcard, qml6-module-org-kde-kirigamiaddons-components, qml6-module-org-kde-qqc2desktopstyle | qml-module-org-kde-qqc2desktopstyle, qml6-module-qtquick-controls, qml6-module-qtquick-dialogs, qml6-module-qtquick-layouts, qml6-module-qtquick-window, kde-style-breeze, kf6-breeze-icon-theme | breeze-icon-theme, qt6-svg-plugins, qt6-wayland
+Recommends: xdg-desktop-portal
+Description: Settings for APKLander
+ Chooses what Android apps can use of the computer, how they look and when
+ Android sleeps. Also installs app files and app stores.

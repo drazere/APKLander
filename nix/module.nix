@@ -82,8 +82,8 @@ in
       type = types.bool;
       default = true;
       description = ''
-        Whether to download Android, about 1 GB, if Waydroid doesn't have it yet. This is the same as running
-        `sudo waydroid init` once.
+        Whether to download Android, about 1 GB, if Waydroid doesn't have it yet. Otherwise the settings panel and
+        `apklander download` can do that once.
       '';
     };
 
@@ -213,6 +213,15 @@ in
         # Waydroid stops Android itself. If the commands it runs for that got the signal too, it would sometimes take
         # Android for stopped and leave it running.
         serviceConfig.KillMode = "mixed";
+      };
+      # The settings app starts this after downloading Android.
+      systemd.services.apklander-setup = {
+        overrideStrategy = "asDropin";
+        path = [ waydroid ];
+        serviceConfig.ExecStart = [
+          ""
+          install
+        ];
       };
 
       systemd.services.apklander-download = mkIf cfg.downloadAndroid {

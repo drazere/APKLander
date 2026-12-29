@@ -2,6 +2,9 @@
 //! Starting Android and finding the bridge in it.
 
 use std::{
+    error::Error,
+    fmt,
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -23,8 +26,22 @@ const RESTART_LIMIT: Duration = Duration::from_secs(20);
 
 const DOWNLOAD_INTERVAL: Duration = Duration::from_secs(2);
 
-const NOT_DOWNLOADED: &str =
-    "Android isn't downloaded yet. If that isn't happening right now, run: sudo waydroid init";
+/// Whether a thread is waiting for someone else to download Android.
+static IS_WAITING: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug)]
+struct NotDownloaded;
+
+impl fmt::Display for NotDownloaded {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(NOT_DOWNLOADED)
+    }
+}
+
+impl Error for NotDownloaded {}
+
+pub const NOT_DOWNLOADED: &str =
+    "Android isn't downloaded yet. APKLander's settings can do that, and so can: apklander download";
 
 pub struct Found {
     pub bridge: Bridge,
@@ -32,27 +49,41 @@ pub struct Found {
     pub was_frozen: bool,
 }
 
-/// What `Command::Android` reports. `None` if Android isn't running and wasn't to be started.
-pub type Outcome = std::result::Result<Option<Found>, String>;
+/// What `Command::Android` reports.
+pub enum Outcome {
+    Found(Found),
+    /// Android isn't running and wasn't to be started.
+    Stopped,
+    NotDownloaded,
+    /// A service of this computer is downloading it, on NixOS for example.
+    Downloading,
+    Failed(String),
+}
 
 /// Looks for the bridge in another thread, because Android takes a while to start.
 pub fn find(start: bool, queue: Queue) {
     thread::spawn(move || {
-        let outcome = wait_for_bridge(start).map_err(|error| error.to_string());
-        // The first download can still be going on at login. Android then starts once it's done.
-        let is_downloading = start && matches!(&outcome, Err(problem) if problem == NOT_DOWNLOADED);
+        let outcome = match wait_for_bridge(start) {
+            Ok(Some(found)) => Outcome::Found(found),
+            Ok(None) => Outcome::Stopped,
+            Err(error) if !error.is::<NotDownloaded>() => Outcome::Failed(error.to_string()),
+            Err(_) if waydroid::is_downloading() => Outcome::Downloading,
+            Err(_) => Outcome::NotDownloaded,
+        };
+        // The first download can still be going on at login. Android then starts once it's done. It also does that if
+        // someone downloads it without us.
+        let is_missing = start && matches!(outcome, Outcome::Downloading | Outcome::NotDownloaded);
         queue.push(Command::Android(outcome));
-        if is_downloading {
+        if is_missing && !IS_WAITING.swap(true, Ordering::Relaxed) {
             wait_for_download();
-            queue.push(Command::StartAndroid);
+            IS_WAITING.store(false, Ordering::Relaxed);
+            queue.push(Command::Downloaded);
         }
     });
 }
 
 fn wait_for_download() {
-    while !waydroid::bridge_is_installed()
-        || matches!(waydroid::state(true), Ok(State::NotDownloaded | State::Unreachable(_)) | Err(_))
-    {
+    while !waydroid::is_downloaded() || waydroid::is_downloading() {
         thread::sleep(DOWNLOAD_INTERVAL);
     }
 }
@@ -61,16 +92,19 @@ fn wait_for_bridge(start: bool) -> Result<Option<Found>> {
     let socket = waydroid::bridge_socket()?;
     let mut session = None;
     let mut was_frozen = false;
-    let begin = Instant::now();
+    let mut begin = Instant::now();
     while begin.elapsed() < START_LIMIT {
         match waydroid::state(start)? {
             State::Running => {
                 if let Ok(bridge) = Bridge::connect(&socket) {
                     return Ok(Some(Found { bridge, was_frozen }));
                 }
-                if !waydroid::bridge_is_installed() {
+                if start && !waydroid::bridge_is_installed() {
+                    waydroid::set_up()?;
                     return Err(
-                        "APKLander isn't set up in Android yet. Run: sudo apklander-setup install".into()
+                        "Android was already running without APKLander's part in it, so it has to restart. \
+                                Stop it with: apklander stop"
+                            .into(),
                     );
                 }
             }
@@ -78,17 +112,20 @@ fn wait_for_bridge(start: bool) -> Result<Option<Found>> {
                 waydroid::unfreeze()?;
                 was_frozen = true;
             }
-            State::NotDownloaded => return Err(NOT_DOWNLOADED.into()),
+            State::NotDownloaded => return Err(NotDownloaded.into()),
             State::Unreachable(error) if begin.elapsed() > RESTART_LIMIT => return Err(error.into()),
             State::Busy | State::Unreachable(_) => {}
             State::Stopped if !start => return Ok(None),
             State::Stopped => match &session {
-                None => session = Some(waydroid::start()?),
-                Some(session) if session.is_finished() => {
-                    return Err(
-                        "Waydroid couldn't start Android. To see why, run: waydroid session start".into()
-                    );
+                None => {
+                    if !waydroid::bridge_is_installed() {
+                        waydroid::set_up()?;
+                        // That can take minutes.
+                        begin = Instant::now();
+                    }
+                    session = Some(waydroid::start()?);
                 }
+                Some(session) if session.is_finished() => return Err(waydroid::why_not_started().into()),
                 Some(_) => {}
             },
         }

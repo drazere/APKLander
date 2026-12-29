@@ -96,7 +96,11 @@ FormCard.FormCardPage {
             description: {
                 const { memory = 0, swap = 0 } = Daemon.usage;
                 // Less would be shown as 0.0 GB.
-                return swap < 0.05 * 1024 ** 3 ? page.gigabytes(memory) : qsTr("%1, and %2 in swap").arg(page.gigabytes(memory)).arg(page.gigabytes(swap));
+                if (swap < 0.05 * 1024 ** 3) {
+                    return page.gigabytes(memory);
+                }
+                const text = Daemon.usage.asleep ? qsTr("%1. Another %2 is in swap until you open an app") : qsTr("%1. Another %2 is still in swap, and only comes back when an app needs it");
+                return text.arg(page.gigabytes(memory)).arg(page.gigabytes(swap));
             }
         }
         FormCard.FormDelegateSeparator {
@@ -157,7 +161,7 @@ FormCard.FormCardPage {
     }
     FormCard.FormSectionText {
         text: page.canSleep
-            ? qsTr("Sleeping pauses all apps, so messages only arrive once you open one. To get them at any time, choose Never. While Android sleeps, it still takes up memory. Moving that to swap makes room for other programs, and the next app takes about a second longer to open. Stopping Android frees everything, but the next app then has to wait until Android has started.")
+            ? qsTr("Sleeping pauses all apps, so messages only arrive once you open one. To get them at any time, choose Never. While Android sleeps, it still takes up memory. Moving that to swap makes room for other programs, but the next app takes a bit longer to open. Doing that right away writes a lot to the disk if you open and close apps often. Stopping Android frees everything, but the next app then has to wait until Android has started.")
             : qsTr("Android stays awake, so messages arrive at any time. This takes more memory and battery.")
     }
     FixedNote {

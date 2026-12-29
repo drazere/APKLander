@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Installs everything but the settings app into a folder. All packages except the one for Nix use this.
+#
+#   packaging/install DESTDIR DAEMON BRIDGE
+#
+# DAEMON is the compiled program, and BRIDGE the folder with what bridge/build.sh makes.
+set -euo pipefail
+[ $# = 3 ] || { sed -n '2,/^set /s/^# \{0,1\}//p' "$0"; exit 2; }
+to=$1 daemon=$2 bridge=$3
+cd "$(dirname "$0")/.."
+
+lib=$to/usr/lib/apklander/bridge
+install -Dm755 "$daemon" "$to/usr/bin/apklander"
+install -Dm755 -t "$to/usr/bin" setup/apklander-setup
+install -Dm644 -t "$lib" "$bridge"/{bridge.jar,libbridge.so,keyboard.apk} setup/{apklander.rc,google-id.sh,vintf.xml}
+install -Dm644 -t "$to/usr/lib/systemd/user" data/apklander.service
+install -Dm644 -t "$to/usr/lib/systemd/system" data/apklander-{cores@,hibernate,setup}.service
+install -Dm644 data/waydroid-container.conf "$to/usr/lib/systemd/system/waydroid-container.service.d/50-apklander.conf"
+install -Dm644 -t "$to/usr/share/dbus-1/services" data/io.github.drazere.APKLander.service
+install -Dm644 -t "$to/usr/share/polkit-1/rules.d" data/io.github.drazere.APKLander.rules
+sed -i 's|@bindir@|/usr/bin|; s|^bridge=@bridge@$|bridge=/usr/lib/apklander/bridge|' \
+  "$to/usr/bin/apklander-setup" "$to"/usr/lib/systemd/{user,system}/apklander* \
+  "$to/usr/lib/systemd/system/waydroid-container.service.d/50-apklander.conf" \
+  "$to/usr/share/dbus-1/services/io.github.drazere.APKLander.service"
+if grep -rlE '@(bindir|bridge)@' "$to/usr/bin/apklander-setup" "$to/usr/lib/systemd" "$to/usr/share/dbus-1"; then
+  echo "some paths weren't filled in" >&2
+  exit 1
+fi

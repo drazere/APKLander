@@ -1,22 +1,24 @@
 #!/usr/bin/env bash
 # Puts APKLander's part for Android into Waydroid, or removes it. Needs root.
 #
-#   apklander-setup install [--bridge DIR] [--arm-translator DIR|download]
+#   apklander-setup install [--bridge DIR] [--arm-translator DIR|download|auto]
+#   apklander-setup update         Like "install", if that was done before, and with the same ARM translator
 #   apklander-setup remove
 #   apklander-setup cores NUMBER   Limit Android to so many CPU cores until it stops. 0 means all of them
 #   apklander-setup hibernate      Move the memory of the sleeping Android to swap
 #
-# "install" and "remove" only change these, and only if needed:
+# "install", "update" and "remove" only change these, and only if needed:
 #   - files in /var/lib/waydroid/overlay, which Waydroid shows inside Android. It keeps a list of its files in
 #     /var/lib/waydroid/apklander-files
 #   - with an ARM translator, the lines about ARM in /var/lib/waydroid/waydroid.cfg. Waydroid then has to apply
 #     them, which "waydroid upgrade --offline" does. That stops Android if it's running
 #
-# Android sees new files the next time it starts. Packages run "install" each time before Waydroid's service starts.
-# Without --arm-translator, a translator that this script has installed before is removed.
+# Android sees new files the next time it starts. Packages run "update" each time before Waydroid's service starts.
+# "install" without --arm-translator removes a translator that this script has installed before.
 #
 # The ARM translator is libndk_translation, which belongs to Google. "download" gets it from
-# github.com/supremegamers and checks that it's the expected version.
+# github.com/supremegamers and checks that it's the expected version. "auto" does the same, unless Android already has
+# a translator from somewhere else.
 set -euo pipefail
 umask 022
 
@@ -93,7 +95,7 @@ finish_files() {
   if [ ${#files[@]} = 0 ]; then
     rm -f "$list"
   else
-    printf '%s\n' "${files[@]}" >"$list"
+    printf '%s\n' "${files[@]}" | sort -u >"$list"
   fi
 }
 
@@ -135,8 +137,8 @@ put_translator() { # $1: folder with the translator's "prebuilts"
   done
 }
 
+cache=/var/cache/apklander/$translator_commit
 download_translator() {
-  local cache=/var/cache/apklander/$translator_commit
   if [ ! -e "$cache" ]; then
     echo "Downloading the ARM translator…" >&2
     curl -fsSL -o "$tmp/translator.zip" "$translator_url/$translator_commit.zip"
@@ -166,7 +168,8 @@ set_arm_properties() { # $1: the lines for the [properties] section, or nothing
 
 need_waydroid() {
   if [ ! -e "$config" ] || [ ! -e "$waydroid/waydroid_base.prop" ]; then
-    echo "Waydroid has no Android yet, so there is nothing to do. Run this again after: waydroid init"
+    [ "$command" = update ] ||
+      echo "Waydroid has no Android yet, so there is nothing to do. Run this again after: waydroid init"
     exit
   fi
 }
@@ -212,7 +215,7 @@ hibernate() {
 
 command=${1:-}
 case $command in
-install | remove | cores | hibernate) shift ;;
+install | update | remove | cores | hibernate) shift ;;
 -h | --help) usage 0 ;;
 *) usage 2 ;;
 esac
@@ -238,14 +241,34 @@ while [ $# -gt 0 ]; do
   shift 2
 done
 
+if [ "$command" = remove ]; then
+  # The daemons of everyone who is logged in. They stop Android as well.
+  loginctl list-users --no-legend 2>/dev/null | while read -r user _; do
+    systemctl --user --machine="$user@.host" stop apklander.service 2>/dev/null || true
+  done || true
+fi
 need_waydroid
 had_translator=
 if grep -qs '^lib64/libndk_translation.so$' "$list"; then had_translator=1; fi
 [ "$command" = install ] || [ -e "$list" ] || exit 0
 
+if [ "$translator" = auto ]; then
+  translator=download
+  if [ -z "$had_translator" ] &&
+    grep -hsE '^ro[.]dalvik[.]vm[.]native[.]bridge[[:space:]]*=[[:space:]]*lib' "$config" "$waydroid/waydroid_base.prop" >&2; then
+    echo "Android already has an ARM translator, so that one stays" >&2
+    translator=
+  fi
+fi
+keep_translator=
+if [ "$command" = update ] && [ -n "$had_translator" ]; then
+  # This never downloads anything, because Waydroid's service is waiting for it.
+  if [ -e "$cache" ]; then translator=$cache; else keep_translator=1; fi
+fi
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-if [ "$command" = install ]; then
+if [ "$command" != remove ]; then
   [ "$translator" != download ] || translator=$(download_translator)
   put 644 "$bridge/bridge.jar" framework/apklander-bridge.jar
   put 644 "$bridge/libbridge.so" lib64/libapklander-bridge.so
@@ -254,11 +277,14 @@ if [ "$command" = install ]; then
   put 644 "$bridge/google-id.sh" etc/apklander/google-id.sh
   put 644 "$bridge/vintf.xml" vendor/etc/vintf/manifest/apklander.xml
   [ -z "$translator" ] || put_translator "$translator"
+  if [ -n "$keep_translator" ]; then
+    mapfile -t -O ${#files[@]} files <"$list"
+  fi
 fi
 finish_files
 if [ -n "$translator" ]; then
   set_arm_properties "$arm_properties"
-elif [ -n "$had_translator" ]; then
+elif [ -n "$had_translator" ] && [ -z "$keep_translator" ]; then
   set_arm_properties ""
 fi
 if ! grep -q '^mount_overlays = True$' "$config"; then

@@ -1,0 +1,50 @@
+# Maintainer: drazere <https://github.com/drazere>
+pkgbase=apklander
+pkgname=(apklander apklander-settings)
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Android apps as normal Linux windows'
+arch=(x86_64)
+url=https://github.com/drazere/APKLander
+license=(GPL-3.0-or-later)
+makedepends=(cargo cmake extra-cmake-modules kcolorscheme kirigami kirigami-addons kwindowsystem qt6-base qt6-declarative)
+# The part inside Android comes ready, because building it needs the Android SDK.
+source=("$pkgbase-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz"
+  "$url/releases/download/v$pkgver/apklander-bridge-$pkgver.tar.gz")
+# Each release has to fill these in, with updpkgsums.
+sha256sums=(SKIP SKIP)
+options=(!debug)
+
+prepare() {
+  cd "APKLander-$pkgver"
+  cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
+}
+
+build() {
+  cd "APKLander-$pkgver"
+  cargo build --frozen --release --package apklander
+  cmake -S panel -B build-panel -DCMAKE_BUILD_TYPE=None -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build-panel
+}
+
+check() {
+  cd "APKLander-$pkgver"
+  cargo test --frozen --release --package apklander
+}
+
+package_apklander() {
+  depends=(waydroid bash coreutils curl dbus diffutils gawk glibc grep libgcc libx11 polkit sed systemd unzip)
+  optdepends=('apklander-settings: choose what apps can use, and install app files')
+  install=apklander.install
+  cd "APKLander-$pkgver"
+  packaging/install "$pkgdir" target/release/apklander ../apklander-bridge-$pkgver
+}
+
+package_apklander-settings() {
+  pkgdesc='Settings for APKLander, and a window to install Android apps'
+  depends=("apklander=$pkgver" breeze breeze-icons gcc-libs glibc hicolor-icon-theme kcolorscheme kirigami
+    kirigami-addons kwindowsystem qqc2-desktop-style qt6-base qt6-declarative qt6-svg qt6-wayland)
+  optdepends=("xdg-desktop-portal: the desktop's own dialog to choose app files")
+  cd "APKLander-$pkgver"
+  DESTDIR="$pkgdir" cmake --install build-panel
+}

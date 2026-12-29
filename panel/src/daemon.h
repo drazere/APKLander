@@ -26,10 +26,12 @@ class Daemon : public QObject
     Q_PROPERTY(QStringList fixed READ fixed NOTIFY settingsChanged)
     /// Installed apps by package name.
     Q_PROPERTY(QVariantMap apps READ apps NOTIFY appsChanged)
-    /// "stopped", "starting", "downloading" or "running".
+    /// "missing" if it was never downloaded, "downloading", "stopped", "starting" or "running".
     Q_PROPERTY(QString android READ android NOTIFY statusChanged)
     /// What is wrong, for people, or empty.
     Q_PROPERTY(QString problem READ problem NOTIFY statusChanged)
+    /// Why the first download of Android failed, or empty.
+    Q_PROPERTY(QString downloadProblem READ downloadProblem NOTIFY statusChanged)
     Q_PROPERTY(int cores READ cores CONSTANT)
     /// Whether this computer can run on a battery.
     Q_PROPERTY(bool hasBattery READ hasBattery CONSTANT)
@@ -42,7 +44,7 @@ class Daemon : public QObject
     Q_PROPERTY(QVariantMap extras READ extras NOTIFY extrasChanged)
     /// The number that Google knows this Android by, or empty.
     Q_PROPERTY(QString googleId READ googleId NOTIFY googleIdChanged)
-    /// How much of the downloads for them has arrived, from 0 to 1.
+    /// How much of the downloads for them has arrived, from 0 to 1. "android" is Android itself.
     Q_PROPERTY(QVariantMap progress READ progress NOTIFY progressChanged)
 
 public:
@@ -60,6 +62,7 @@ public:
     QStringList fixed() const { return m_fixed; }
     QString android() const { return m_android; }
     QString problem() const { return m_problem; }
+    QString downloadProblem() const { return m_downloadProblem; }
     static int cores() { return QThread::idealThreadCount(); }
     static bool hasBattery();
     QVariantMap usage() const { return m_usage; }
@@ -77,6 +80,8 @@ public:
     /// Asks the daemon for everything. The desktop starts it for this if it isn't running.
     Q_INVOKABLE void load();
     Q_INVOKABLE void startAndroid();
+    /// The first download of Android, on request with Google Play.
+    Q_INVOKABLE void download(bool google);
     /// Lets Android sleep now, or also moves its memory to swap.
     Q_INVOKABLE void sleep();
     Q_INVOKABLE void hibernate();
@@ -126,6 +131,7 @@ private:
     QVariantMap m_apps;
     QString m_android;
     QString m_problem;
+    QString m_downloadProblem;
     QVariantMap m_extras;
     QString m_googleId;
     QVariantMap m_progress;

@@ -2,7 +2,8 @@
 
 Run Android apps as ordinary windows on a Wayland desktop, with no Android home screen.
 
-**Status:** early development. There is a module for NixOS, and packages for other distributions are next.
+**Status:** early development. There is a module for NixOS, and recipes for packages on Arch, Debian, Ubuntu and
+Fedora.
 
 What works, on Wayland desktops with Waydroid 1.6:
 
@@ -75,6 +76,28 @@ Good to know:
 - To update Aurora Store or microG, press **Update** in the panel or run `apklander add` again. Google Play updates
   itself.
 
+## Arch, Debian, Ubuntu and Fedora
+
+There are no finished packages to download yet, but the recipes in `packaging` build them. `packaging/build` does that
+on the distribution it runs on, and says what it needs if you run it without anything else. There are two packages:
+`apklander`, and `apklander-settings` with the panel.
+
+After installing them, open **APKLander** from the menu and press **Download Android…**, or run `apklander download`.
+That's needed once, and downloads about 1 GB. It includes the translator for ARM apps, which belongs to Google and isn't
+free software. If you already use Waydroid, APKLander uses the Android you have, and adds the translator if there is
+none.
+
+| Distribution | Good to know |
+|---|---|
+| Arch | Waydroid is in the official repositories |
+| Debian 13 | Waydroid is in [backports](https://backports.debian.org/Instructions/) |
+| Ubuntu 26.10 | Waydroid is in `universe` |
+| Ubuntu 26.04 | Waydroid needs [its own repository](https://docs.waydro.id/usage/install-on-desktops) |
+| Fedora 45 | Waydroid is in the official repositories. It asks for an administrator's password before downloading Android |
+
+To start Android at login, and not with the first app: `systemctl --user enable apklander`. Removing the packages keeps
+your Android apps and their data.
+
 ## NixOS
 
 Add the flake and its module to your configuration:
@@ -105,7 +128,7 @@ Then turn it on. This also sets up Waydroid and downloads Android if that wasn't
     autoStart = true;           # false: Android starts with the first app or the panel
     armTranslator = "libndk";   # null: no ARM apps. Needs allowUnfree, because it belongs to Google
     settingsPanel = true;
-    downloadAndroid = true;     # false: run "sudo waydroid init" yourself
+    downloadAndroid = true;     # false: press "Download Android" in the panel when you want it
     googlePlay = false;         # true: download Android with Google's Play Store. Only for the first download
 
     # Whatever is set here can't be changed in the panel. Everything else can.
@@ -150,7 +173,7 @@ target/x86_64-unknown-linux-musl/release/apklander run com.android.calculator2
 To install the Android part instead, so that Android starts it by itself, also with the ARM translator:
 
 ```sh
-cp setup/apklander.rc build/bridge/
+cp setup/{apklander.rc,google-id.sh,vintf.xml} build/bridge/
 sudo setup/apklander-setup install --bridge build/bridge --arm-translator download
 ```
 
@@ -203,7 +226,8 @@ Settings in `/etc/apklander/config.toml` apply to everyone on the computer and c
 | `panel` | The settings panel |
 | `setup` | What puts the bridge into Waydroid, as root |
 | `data` | Service files |
-| `nix` | Packages, the NixOS module and a test of it in a virtual machine |
+| `packaging` | Recipes for packages on Arch, Debian, Ubuntu and Fedora |
+| `nix` | The Nix packages, the NixOS module and a test of it in a virtual machine |
 | `tests/app` | Small Android apps for testing how apps are installed |
 | `probes` | Early experiments |
 

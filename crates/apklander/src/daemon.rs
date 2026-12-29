@@ -15,7 +15,7 @@ use rustix::fs::inotify;
 
 use crate::{
     Result,
-    android::{self, Found},
+    android::{self, Found, NOT_DOWNLOADED, Outcome},
     bridge::Bridge,
     config::{
         self, CLIPBOARD, CORES, Config, FIXED, HIBERNATE_AFTER, NOTIFICATIONS, RIGHT_CLICK, SETTINGS,
@@ -59,17 +59,21 @@ const BATTERY_INTERVAL: Duration = Duration::from_secs(30);
 /// The longest text that is taken from Android's clipboard, in bytes.
 const MAX_COPIED: u64 = 4 << 20;
 
+const DOWNLOADING: &str =
+    "Android is being downloaded, which can take some minutes. Try again when that's done";
+
 const AURORA_STORE: &str = "com.aurora.store";
 
 /// Android's density at a scale of 1.
 const BASE_DPI: f64 = 160.0;
 
 enum Android {
+    NotDownloaded,
     /// The text says what went wrong, if anything did.
     Stopped(Option<String>),
     /// Another thread is starting it or looking for the bridge.
     Starting,
-    /// Another thread is replacing it with another version. Nothing may start it until then.
+    /// It's being downloaded, or replaced with another version. Nothing may start it until then.
     Downloading,
     Running(Bridge),
 }
@@ -140,6 +144,8 @@ enum Request {
 }
 
 struct Replacement {
+    /// There was no Android before.
+    is_first: bool,
     /// Whether it's the version with Google's apps.
     google: bool,
     reply: Reply<()>,
@@ -301,7 +307,7 @@ impl Daemon {
     }
 
     fn start_android(&mut self) {
-        if matches!(self.android, Android::Stopped(_)) {
+        if matches!(self.android, Android::Stopped(_) | Android::NotDownloaded) {
             self.set_android(Android::Starting);
             android::find(true, self.commands.queue());
         }
@@ -320,9 +326,13 @@ impl Daemon {
     }
 
     /// The search for Android has ended.
-    fn android_found(&mut self, outcome: android::Outcome) {
+    fn android_found(&mut self, outcome: Outcome) {
+        // The search began before the download, and will be repeated after it.
+        if self.replacement.is_some() && matches!(self.android, Android::Downloading) {
+            return;
+        }
         match outcome {
-            Ok(Some(Found { bridge, was_frozen })) => {
+            Outcome::Found(Found { bridge, was_frozen }) => {
                 self.set_android(Android::Running(bridge));
                 self.woken_for_work = was_frozen.then(Instant::now);
                 self.applied.clear();
@@ -334,18 +344,47 @@ impl Daemon {
                 }
             }
             // It was stopped on purpose, but someone has asked for something since.
-            Ok(None) if !self.apps.is_empty() || !self.waiting.is_empty() => {
+            Outcome::Stopped if !self.apps.is_empty() || !self.waiting.is_empty() => {
                 self.set_android(Android::Stopped(None));
                 self.start_android();
             }
-            Ok(None) => self.set_android(Android::Stopped(None)),
-            Err(problem) => {
-                for work in std::mem::take(&mut self.waiting) {
-                    give_up(work, &problem);
-                }
-                self.end_all(&problem);
+            Outcome::Stopped => self.set_android(Android::Stopped(None)),
+            Outcome::NotDownloaded => {
+                self.give_all_up(NOT_DOWNLOADED);
+                self.set_android(Android::NotDownloaded);
+            }
+            Outcome::Downloading => {
+                self.give_all_up(DOWNLOADING);
+                self.set_android(Android::Downloading);
+            }
+            Outcome::Failed(problem) => {
+                self.give_all_up(&problem);
                 self.set_android(Android::Stopped(Some(problem)));
             }
+        }
+    }
+
+    fn give_all_up(&mut self, problem: &str) {
+        for work in std::mem::take(&mut self.waiting) {
+            give_up(work, problem);
+        }
+        self.end_all(problem);
+    }
+
+    fn download_android(&mut self, google: bool, reply: Reply<()>) {
+        match self.android {
+            Android::Downloading => drop(reply.try_send(Err(DOWNLOADING.into()))),
+            Android::NotDownloaded if waydroid::is_downloading() => {
+                // This waits for the end of it.
+                self.start_android();
+                drop(reply.try_send(Err(DOWNLOADING.into())))
+            }
+            Android::NotDownloaded => self.fetch_android(true, google, reply),
+            // This can be the first thing that anyone asks for.
+            Android::Stopped(_) | Android::Starting if !waydroid::is_downloaded() => {
+                self.fetch_android(true, google, reply)
+            }
+            _ => drop(reply.try_send(Err("Android is already downloaded".into()))),
         }
     }
 
@@ -392,7 +431,7 @@ impl Daemon {
             (Some(google), _) if (google == Google::Play) == add => drop(reply.try_send(Ok(()))),
             (_, Err(problem)) => drop(reply.try_send(Err(problem.to_string()))),
             // Android itself removes microG when it finds Google's own services.
-            (_, Ok(())) if add => self.replace_android(true, reply),
+            (_, Ok(())) if add => self.fetch_android(false, true, reply),
             // The bridge has to clean up first. `Done` goes on with it.
             (_, Ok(())) => {
                 let request = self.request(Request::Extra { extra, add, started: false, reply });
@@ -402,16 +441,21 @@ impl Daemon {
         }
     }
 
-    fn replace_android(&mut self, google: bool, reply: Reply<()>) {
+    /// Downloads Android, either for the first time or to replace it with another version.
+    fn fetch_android(&mut self, is_first: bool, google: bool, reply: Reply<()>) {
         self.end_all("Android is being replaced");
-        self.replacement = Some(Replacement { google, reply });
+        self.replacement = Some(Replacement { is_first, google, reply });
         self.set_android(Android::Downloading);
         let queue = self.commands.queue();
         std::thread::spawn(move || {
             let on_progress = |percent| {
                 let _ = queue.push(Command::ReplaceProgress(percent));
             };
-            let result = waydroid::replace_android(google, on_progress);
+            let result = if is_first {
+                waydroid::download_android(google, on_progress)
+            } else {
+                waydroid::replace_android(google, on_progress)
+            };
             queue.push(Command::Replaced(result.map_err(|error| error.to_string())));
         });
     }
@@ -430,7 +474,7 @@ impl Daemon {
     /// Android has said which kind of Google's services it has.
     fn google_known(&mut self, google: Google) {
         self.google = Some(google);
-        if let Some(Replacement { google: wanted, reply }) = self.replacement.take() {
+        if let Some(Replacement { google: wanted, reply, .. }) = self.replacement.take() {
             let is_done = (google == Google::Play) == wanted;
             let _ = reply.try_send(is_done.then_some(()).ok_or("Android is still the same version".into()));
         }
@@ -465,6 +509,11 @@ impl Daemon {
                 self.apply_settings();
             }
             Command::Work(work) if self.is_running() => self.work(work),
+            Command::Work(Work::Extra { extra: Extra::GooglePlay, add: true, reply })
+                if matches!(self.android, Android::NotDownloaded) =>
+            {
+                self.download_android(true, reply)
+            }
             Command::Work(work) => {
                 self.waiting.push(work);
                 self.start_android();
@@ -482,13 +531,24 @@ impl Daemon {
                 }
             }
             Command::ReplaceProgress(percent) => {
-                self.commands.install_progress(Extra::GooglePlay.name(), percent)
+                let is_first = self.replacement.as_ref().is_some_and(|replacement| replacement.is_first);
+                let name = if is_first { "android" } else { Extra::GooglePlay.name() };
+                self.commands.install_progress(name, percent);
+            }
+            Command::Download { google, reply } => self.download_android(google, reply),
+            Command::Downloaded => {
+                // Our own download also ends in this, but starts Android by itself.
+                if self.replacement.is_none() && matches!(self.android, Android::Downloading) {
+                    self.set_android(Android::Stopped(None));
+                }
+                self.start_android();
             }
             Command::Replaced(result) => self.android_replaced(result),
             Command::StartAndroid => self.start_android(),
             Command::Rest { how, reply } => self.rest(how, reply),
             Command::Status { reply } => {
                 let _ = reply.try_send(Ok(match &self.android {
+                    Android::NotDownloaded => ("missing", NOT_DOWNLOADED.into()),
                     Android::Stopped(problem) => ("stopped", problem.clone().unwrap_or_default()),
                     Android::Starting => ("starting", String::new()),
                     Android::Downloading => ("downloading", String::new()),
@@ -745,7 +805,10 @@ impl Daemon {
             Extra::MicroG => self.google.map(|google| google == Google::MicroG),
             Extra::GooglePlay => self.google.map(|google| google == Google::Play),
         };
-        let replacement = self.replacement.as_ref().filter(|_| extra == Extra::GooglePlay);
+        let concerns = |replacement: &&Replacement| {
+            extra == Extra::GooglePlay && (replacement.google || !replacement.is_first)
+        };
+        let replacement = self.replacement.as_ref().filter(concerns);
         let is_removing = match replacement {
             Some(replacement) => !replacement.google,
             None => extra == Extra::GooglePlay && self.is_changing(extra),
@@ -819,10 +882,14 @@ impl Daemon {
     /// Lets Android rest now because the user wants that. Opening an app ends it like any other sleep.
     fn rest(&mut self, how: Rest, reply: Reply<()>) {
         let refusal = match &self.android {
-            Android::Stopped(_) if how == Rest::Stop => return drop(reply.try_send(Ok(()))),
-            Android::Stopped(_) => "Android isn't running",
+            // Someone could have started it without us.
+            Android::Stopped(_) if how == Rest::Stop && waydroid::measure().is_some() => "",
+            Android::Stopped(_) | Android::NotDownloaded if how == Rest::Stop => {
+                return drop(reply.try_send(Ok(())));
+            }
+            Android::Stopped(_) | Android::NotDownloaded => "Android isn't running",
             Android::Starting => "Android is still starting",
-            Android::Downloading => "Android is being replaced with another version",
+            Android::Downloading => DOWNLOADING,
             Android::Running(_) if how == Rest::Stop => "",
             Android::Running(_) if !self.apps.is_empty() => "Android can't sleep while an app is open",
             Android::Running(_) if !self.requests.is_empty() => {
@@ -947,9 +1014,7 @@ impl Daemon {
             return;
         }
         if matches!(self.android, Android::Downloading) {
-            let problem =
-                "Android is being downloaded, which can take some minutes. Try again when that's done";
-            answer(Err(problem.into()));
+            answer(Err(DOWNLOADING.into()));
             return;
         }
         if self.is_running() {
@@ -958,7 +1023,8 @@ impl Daemon {
             if self.apps.is_empty() {
                 // This takes a while, and nothing else would show that something is happening.
                 let text = "The app opens when Android is ready.";
-                std::thread::spawn(|| dbus::notify(dbus::NAME, "Starting Android", text));
+                let duration = Some(Duration::from_secs(8));
+                std::thread::spawn(move || dbus::notify(dbus::NAME, "Starting Android", text, duration));
             }
             self.start_android();
         }
@@ -1092,7 +1158,7 @@ impl Daemon {
                 Some(Request::App(reply)) => drop(reply.try_send(result.map(drop))),
                 Some(Request::GoogleId(reply)) => drop(reply.try_send(result)),
                 Some(Request::Extra { extra: Extra::GooglePlay, reply, .. }) if result.is_ok() => {
-                    self.replace_android(false, reply)
+                    self.fetch_android(false, false, reply)
                 }
                 Some(Request::Extra { reply, .. }) => {
                     let _ = reply.try_send(result.map(drop));

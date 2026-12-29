@@ -1,0 +1,36 @@
+#!/usr/bin/make -f
+# BRIDGE is the folder with the part inside Android, which comes ready because building it needs the Android SDK.
+BRIDGE ?= $(CURDIR)/../apklander-bridge-$(shell dpkg-parsechangelog -SVersion | sed 's/-.*//')
+
+export CARGO_HOME ?= $(CURDIR)/debian/cargo
+
+%:
+	dh $@ --buildsystem=cmake --sourcedirectory=panel
+
+override_dh_auto_build:
+	cargo build --locked --release --package apklander
+	dh_auto_build
+
+override_dh_auto_test:
+	cargo test --locked --release --package apklander
+
+override_dh_auto_install:
+	packaging/install debian/apklander target/release/apklander $(BRIDGE)
+	dh_auto_install --destdir=debian/apklander-settings
+
+override_dh_auto_clean:
+	dh_auto_clean
+	rm -rf target debian/cargo
+
+# These are for Android, whose libraries don't exist here.
+override_dh_strip:
+	dh_strip --exclude=usr/lib/apklander
+override_dh_shlibdeps:
+	dh_shlibdeps --exclude=usr/lib/apklander
+override_dh_makeshlibs:
+
+# These only run when something asks for them.
+override_dh_installsystemd:
+
+override_dh_installsystemduser:
+	dh_installsystemduser --package=apklander --no-enable

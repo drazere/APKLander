@@ -50,6 +50,7 @@ qt_add_qml_module(apklander-settings
     qml/SettingChoice.qml
     qml/TimeChoice.qml
     qml/Confirm.qml
+    qml/DownloadAndroid.qml
 )
 target_include_directories(apklander-settings PRIVATE src)
 target_link_libraries(apklander-settings PRIVATE

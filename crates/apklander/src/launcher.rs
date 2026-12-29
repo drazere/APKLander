@@ -215,11 +215,13 @@ pub fn read_icon(icon: OwnedFd) -> Result<Vec<u8>> {
 }
 
 fn entry(package: &str, name: &str, hidden: bool, chosen: bool, icon: &Path, program: &str) -> String {
+    // Menus hide it once APKLander is gone.
     format!(
-        "[Desktop Entry]\nType=Application\nName={}\nIcon={}\nExec={} run --notify {package}\n\
+        "[Desktop Entry]\nType=Application\nName={}\nIcon={}\nTryExec={}\nExec={} run --notify {package}\n\
          StartupNotify=true\nStartupWMClass={}\nCategories=X-APKLander;\nNoDisplay={hidden}\n{CHOSEN}{chosen}\n",
         escape(name),
         escape(&icon.to_string_lossy()),
+        escape(program),
         escape(&quote(program)),
         app_id(package),
     )
@@ -309,7 +311,7 @@ mod tests {
         let entry = entry("org.example", &name, false, false, Path::new("/i.png"), "apklander");
         assert!(entry.contains("\nName=NiceExec=evil \\\\n\n"), "{entry}");
         assert_eq!(entry.lines().filter(|line| line.starts_with("Exec=")).count(), 1);
-        assert!(entry.contains("\nExec=apklander run --notify org.example\n"));
+        assert!(entry.contains("\nTryExec=apklander\nExec=apklander run --notify org.example\n"));
     }
 
     #[test]

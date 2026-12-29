@@ -133,7 +133,7 @@ testers.runNixOSTest {
     machine.wait_until_succeeds(alice("makoctl list"), timeout=30)
 
     with subtest("Android starts by itself after its download"):
-        machine.wait_until_succeeds(alice("apklander status") + " 2>&1 | grep \"isn't downloaded yet\"", timeout=60)
+        machine.wait_until_succeeds(alice("apklander status") + " | grep -x 'Android is downloading'", timeout=60)
         machine.succeed("touch /run/download-android")
         machine.wait_until_succeeds("grep libndk_translation /var/lib/waydroid/waydroid_base.prop", timeout=120)
         machine.succeed(f"test -e {OVERLAY}/etc/init/apklander.rc")
@@ -344,9 +344,12 @@ testers.runNixOSTest {
         machine.succeed(alice("apklander stop"))
         machine.wait_until_succeeds(alice("apklander status") + " | grep -x 'Android is stopped'", timeout=60)
         assert "Android isn't running" in machine.fail(alice("apklander hibernate") + " 2>&1")
+        assert "already downloaded" in machine.fail(alice("apklander download") + " 2>&1")
         machine.succeed(alice("apklander stop"))
-        # So does installing one.
+        # So does installing one. And if Waydroid's files are there without APKLander's, they are added.
+        machine.succeed(f"rm {OVERLAY}/etc/init/apklander.rc")
         machine.succeed(alice("apklander install /etc/test-apps/arm-update.apk"), timeout=300)
+        machine.succeed(f"test -e {OVERLAY}/etc/init/apklander.rc")
         machine.succeed(alice("apklander run com.android.calculator2"), timeout=300)
         # Software graphics can't share pictures, and the user is told so.
         machine.wait_until_succeeds("journalctl _UID=$(id -u alice) | grep \"Android can't use this computer's GPU\"", timeout=60)

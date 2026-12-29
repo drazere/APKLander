@@ -4,8 +4,10 @@
 use std::{
     collections::HashMap,
     fs::File,
+    io::Write,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
     sync::{Arc, mpsc},
+    time::Duration,
 };
 
 use async_channel::Sender;
@@ -68,9 +70,17 @@ pub enum Command {
     GoogleId {
         reply: Reply<String>,
     },
-    /// How much of another version of Android has arrived, in percent.
+    /// Download Android for the first time.
+    Download {
+        /// The version with Google's apps.
+        google: bool,
+        reply: Reply<()>,
+    },
+    /// Android was downloaded by something else.
+    Downloaded,
+    /// How much of Android, or of another version of it, has arrived, in percent.
     ReplaceProgress(u32),
-    /// Android was replaced, or not.
+    /// Android was replaced or downloaded, or not.
     Replaced(std::result::Result<(), String>),
     StartAndroid,
     /// Do now what otherwise happens after some time without an app.
@@ -107,7 +117,8 @@ pub enum Work {
     Extra { extra: Extra, add: bool, reply: Reply<()> },
 }
 
-/// Whether Android is "stopped", "starting", "downloading" or "running", and what went wrong if it should be running.
+/// Whether Android is "missing", "downloading", "stopped", "starting" or "running", and what went wrong if it should be
+/// running.
 pub type Status = (&'static str, String);
 
 /// An app file and its icon, which is a PNG image.
@@ -243,8 +254,8 @@ impl Service {
         self.ask(|reply| Command::Fixed { reply }).await
     }
 
-    /// "android" is "stopped", "starting", "running", or "downloading" while it's being replaced with another version.
-    /// "problem" is a text for people, or empty.
+    /// "android" is "stopped", "starting", "running", "missing" if it was never downloaded, or "downloading", also while
+    /// it's being replaced with another version. "problem" is a text for people, or empty.
     async fn status(&self) -> fdo::Result<Dictionary> {
         let (android, problem) = self.ask(|reply| Command::Status { reply }).await?;
         Ok(HashMap::from([("android", android.into()), ("problem", problem.into())]))
@@ -253,6 +264,12 @@ impl Service {
     /// Starts Android if it isn't running, without opening an app. `StatusChanged` tells how that goes.
     async fn start_android(&self) {
         self.0.push(Command::StartAndroid);
+    }
+
+    /// Downloads Android if it's "missing", sets it up and starts it. "google" chooses the version with Google's own Play
+    /// Store and services. `InstallProgress` tells how that goes, with the name "android".
+    async fn download(&self, google: bool) -> fdo::Result<()> {
+        self.ask(|reply| Command::Download { google, reply }).await
     }
 
     /// Lets Android sleep now, until something needs it. Fails while an app is open.
@@ -377,7 +394,8 @@ impl Service {
     #[zbus(signal)]
     async fn extras_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 
-    /// How much of an app's files Android has received. The name is the package, or that of one of the `Extras`.
+    /// How much of an app's files Android has received. The name is the package, that of one of the `Extras`, or
+    /// "android" for the first download of Android itself.
     #[zbus(signal)]
     async fn install_progress(emitter: &SignalEmitter<'_>, name: &str, percent: u32) -> zbus::Result<()>;
 }
@@ -435,6 +453,30 @@ pub fn install(path: &str) -> Result<(String, String)> {
 /// Asks the daemon to download and install one of the extras, or to remove it.
 pub fn change_extra(name: &str, add: bool) -> Result<()> {
     ask(if add { "Add" } else { "Remove" }, &name).map(drop)
+}
+
+/// Asks the daemon to download Android, and prints how much of it has arrived.
+pub fn download(google: bool) -> Result<()> {
+    let messages = blocking::Connection::session()?;
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .path(PATH)?
+        .interface(NAME)?
+        .member("InstallProgress")?
+        .build();
+    let progress = blocking::MessageIterator::for_match_rule(rule, &messages, None)?;
+    println!("Downloading Android, about 1 GB…");
+    std::thread::spawn(move || {
+        for message in progress.flatten() {
+            if let Ok(("android", percent)) = message.body().deserialize::<(&str, u32)>() {
+                print!("\r{percent} % ");
+                let _ = std::io::stdout().flush();
+            }
+        }
+    });
+    let result = ask("Download", &google).map(drop);
+    println!();
+    result
 }
 
 /// Prints the number that people have to register with Google.
@@ -495,15 +537,17 @@ pub fn status() -> Result<(String, String)> {
 
 /// Shows an error on the desktop, for apps started from a menu.
 pub fn notify_error(package: &str, error: &dyn std::fmt::Display) {
-    notify("dialog-error", &format!("Can't open {package}"), &error.to_string());
+    notify("dialog-error", &format!("Can't open {package}"), &error.to_string(), None);
 }
 
-pub fn notify(icon: &str, title: &str, text: &str) {
+/// Without a duration, the desktop decides how long people can see it.
+pub fn notify(icon: &str, title: &str, text: &str, duration: Option<Duration>) {
     let name = "org.freedesktop.Notifications";
     // Some desktops show the text as HTML.
     let text = text.replace('&', "&amp;").replace('<', "&lt;");
     let (actions, hints) = ([""; 0], HashMap::<&str, zvariant::Value>::new());
-    let message = ("APKLander", 0u32, icon, title, text, actions.as_slice(), hints, -1i32);
+    let duration = duration.map_or(-1, |duration| duration.as_millis() as i32);
+    let message = ("APKLander", 0u32, icon, title, text, actions.as_slice(), hints, duration);
     // The error is printed as well, so nothing is lost without a notification service.
     let _ = blocking::Connection::session().and_then(|session| {
         session.call_method(Some(name), "/org/freedesktop/Notifications", Some(name), "Notify", &message)

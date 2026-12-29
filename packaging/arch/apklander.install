@@ -1,0 +1,17 @@
+post_install() {
+  echo '==> Open APKLander from the menu to download Android, or run: apklander download'
+  post_upgrade
+}
+
+post_upgrade() {
+  # Puts the new files into Android, which uses them the next time it starts.
+  apklander-setup update || true
+}
+
+pre_remove() {
+  apklander-setup remove || true
+}
+
+post_remove() {
+  rm -rf /var/cache/apklander
+}
