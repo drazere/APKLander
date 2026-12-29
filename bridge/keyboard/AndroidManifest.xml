@@ -2,8 +2,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.drazere.apklander.keyboard"
-    android:versionCode="2"
-    android:versionName="0.1.1">
+    android:versionCode="3"
+    android:versionName="0.1.2">
     <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="33" />
     <application android:label="APKLander" android:allowBackup="false" android:directBootAware="true">
         <service

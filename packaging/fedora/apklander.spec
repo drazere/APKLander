@@ -5,7 +5,7 @@
 %global __provides_exclude_from ^%{_prefix}/lib/apklander/.*$
 
 Name:           apklander
-Version:        0.1.1
+Version:        0.1.2
 Release:        1%{?dist}
 Summary:        Android apps as normal Linux windows
 License:        GPL-3.0-or-later
@@ -116,6 +116,10 @@ fi
 %{_datadir}/mime/packages/io.github.drazere.APKLander.xml
 
 %changelog
+* Tue Dec 29 2026 drazere - 0.1.2-1
+- Let the desktop control what apps play, also with media keys
+- Open apps at the size their window will have
+
 * Tue Dec 29 2026 drazere - 0.1.1-1
 - Download Android faster, and go on after the connection breaks off
 - Show when Android has no internet

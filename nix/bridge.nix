@@ -11,7 +11,7 @@ let
 in
 stdenvNoCC.mkDerivation {
   pname = "apklander-bridge";
-  version = "0.1.1";
+  version = "0.1.2";
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [

@@ -1,3 +1,10 @@
+apklander (0.1.2-1) unstable; urgency=medium
+
+  * Let the desktop control what apps play, also with media keys.
+  * Open apps at the size their window will have.
+
+ -- drazere <https://github.com/drazere>  Tue, 29 Dec 2026 18:00:00 +0000
+
 apklander (0.1.1-1) unstable; urgency=medium
 
   * Download Android faster, and go on after the connection breaks off.
