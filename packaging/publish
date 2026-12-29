@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Signs packages and adds them to the repository that package managers get updates from. Commit and push SITE after it.
 #
-#   packaging/publish arch SITE PACKAGE...
+#   packaging/publish arch|rpm SITE PACKAGE...
 #
 # SITE is a checkout of https://github.com/drazere/apklander-packages. APKLANDER_KEYS is the folder with the signing key,
-# ~/.local/share/apklander-signing if it isn't set.
+# ~/.local/share/apklander-signing if it isn't set. "arch" needs repo-add, and "rpm" needs rpmsign and createrepo_c.
 set -euo pipefail
 [ $# -ge 3 ] || { sed -n '2,/^set /s/^# \{0,1\}//p' "$0"; exit 2; }
 kind=$1 site=$(realpath "$2")
@@ -55,6 +55,45 @@ arch)
     rm -f "apklander.$list" "apklander.$list.tar.gz.old"
     cp "apklander.$list.tar.gz" "apklander.$list"
   done
+  ;;
+rpm)
+  field() { rpm -qp --nosignature --qf "%{$2}" "$1"; }
+  for package; do
+    fedora=$(field "$package" RELEASE | sed -n 's/.*[.]fc\([0-9]*\)$/\1/p')
+    [ -n "$fedora" ] || { echo "$package isn't for Fedora" >&2; exit 1; }
+    to=$site/fedora/$fedora/$(field "$package" ARCH)
+    mkdir -p "$to"
+    new=$to/${package##*/}
+    if [ -e "$new" ]; then
+      # The signature is a part of the file, so only the rest can be compared.
+      [ "$(field "$new" SHA256HEADER)" != "$(field "$package" SHA256HEADER)" ] || continue
+      echo "${package##*/} is already published with other contents, so this one needs a new release number" >&2
+      exit 1
+    fi
+    old=()
+    for other in "$to"/*.rpm; do
+      [ -e "$other" ] && [ "$(field "$other" NAME)" = "$(field "$package" NAME)" ] || continue
+      order=$(rpm --eval "%{lua:print(rpm.vercmp('$(field "$package" EVR)', '$(field "$other" EVR)'))}")
+      [ "$order" = 1 ] || { echo "${package##*/} is older than the published one" >&2; exit 1; }
+      old+=("$other")
+    done
+    cp "$package" "$new.part"
+    rpmsign --define "__gpg $(command -v gpg)" --define "_gpg_name $key" --addsign "$new.part" >/dev/null
+    mv "$new.part" "$new"
+    [ ${#old[@]} = 0 ] || rm "${old[@]}"
+  done
+  createrepo_c --quiet "$to"
+  gpg --yes --local-user "$key" --armor --detach-sign "$to/repodata/repomd.xml"
+  cat >"$site/fedora/apklander.repo" <<'E'
+[apklander]
+name=APKLander
+baseurl=https://drazere.github.io/apklander-packages/fedora/$releasever/$basearch
+gpgkey=https://drazere.github.io/apklander-packages/apklander.asc
+gpgcheck=1
+repo_gpgcheck=1
+# A new version of Fedora can be there before the packages for it.
+skip_if_unavailable=1
+E
   ;;
 *) echo "unknown kind: $kind" >&2 && exit 2 ;;
 esac

@@ -50,15 +50,18 @@ printf '\n[apklander]\nServer = https://drazere.github.io/apklander-packages/arc
 sudo pacman -Syu apklander-settings
 ```
 
-For the other systems, download both packages from the
-[latest release](https://github.com/drazere/APKLander/releases/latest), and run the commands in the folder with the
-downloads. These don't update by themselves yet.
-
-**Fedora 45**
+**Fedora 45**. The same repository has packages for dnf, which also updates them with everything else:
 
 ```sh
-sudo dnf install ./apklander-*.rpm
+sudo dnf config-manager addrepo --from-repofile=https://drazere.github.io/apklander-packages/fedora/apklander.repo
+sudo dnf install apklander-settings
 ```
+
+It asks whether to trust the key. The fingerprint has to be `B6DC29C6D98CEE1205AB1757143355D9F9EA3D96`.
+
+For Debian and Ubuntu, download both packages from the
+[latest release](https://github.com/drazere/APKLander/releases/latest), and run the commands in the folder with the
+downloads. These don't update by themselves yet.
 
 **Debian 13**. Waydroid is in Debian's [backports](https://backports.debian.org/Instructions/), so add those first:
 
