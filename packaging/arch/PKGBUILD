@@ -1,7 +1,7 @@
 # Maintainer: drazere <https://github.com/drazere>
 pkgbase=apklander
 pkgname=(apklander apklander-settings)
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc='Android apps as normal Linux windows'
 arch=(x86_64)
