@@ -77,7 +77,12 @@ internal class AndroidSystem {
 
     private val launcherApps = create(LauncherApps::class.java)
 
-    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    /** The usual one asks in the name of Android itself, which isn't allowed for everything. */
+    private val connectivity = with(ConnectivityManager::class.java) {
+        val service = getDeclaredField("mService").apply { isAccessible = true }
+        getDeclaredConstructor(Context::class.java, service.type).apply { isAccessible = true }
+            .newInstance(context, service.get(context.getSystemService(this)))
+    }
     private val replaceFirewallChain =
         ConnectivityManager::class.java.getMethod("replaceFirewallChain", int, IntArray::class.java)
     private val setFirewallChainEnabled =
@@ -342,6 +347,8 @@ internal class AndroidSystem {
             "-f", NEW_TASK_FLAGS, "-n", component.flattenToString(),
         )
     }
+
+    fun internet(handler: Handler, tell: (Connected) -> Unit) = Internet(connectivity, handler, tell)
 
     /** Blocks the network for these packages, or for every app if one of them is "*". Allows it for all others. */
     fun setOffline(packages: List<String>) {

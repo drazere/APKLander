@@ -37,6 +37,13 @@ Kirigami.ScrollablePage {
         onAccepted: page.Kirigami.PageStack.push(Qt.createComponent("io.github.drazere.apklander", "InstallPage"), { source: selectedFile })
     }
 
+    header: Kirigami.InlineMessage {
+        position: Kirigami.InlineMessage.Position.Header
+        visible: Daemon.android === "running" && Daemon.problem !== ""
+        type: Kirigami.MessageType.Warning
+        text: Daemon.problem
+    }
+
     ListView {
         id: view
 

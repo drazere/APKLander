@@ -28,8 +28,8 @@ use crate::{
     launcher::{self, Launcher},
     notifications::{Effect, Notification, Notifier, Reaction},
     protocol::{
-        AppAction, AppFile, Click, Clipboard, Copied, DisplaySize, Extra, FromBridge, Google, RequestId,
-        ToBridge, VERSION,
+        AppAction, AppFile, Click, Clipboard, Connected, Copied, DisplaySize, Extra, FromBridge, Google,
+        RequestId, ToBridge, VERSION,
     },
     waydroid,
     wayland::Wayland,
@@ -94,6 +94,7 @@ struct Daemon {
     waiting: Vec<Work>,
     /// Unknown until Android has said it.
     google: Option<Google>,
+    connected: Connected,
     /// Set while Android is being replaced with another version, until that one runs.
     replacement: Option<Replacement>,
     requests: HashMap<RequestId, Request>,
@@ -209,6 +210,7 @@ pub fn run() -> Result<()> {
         core_limiter: waydroid::core_limiter(),
         waiting: Vec::new(),
         google: None,
+        connected: Connected::ToInternet,
         replacement: None,
         requests: HashMap::new(),
         next_request: 1,
@@ -321,6 +323,19 @@ impl Daemon {
         self.commands.announce("StatusChanged");
     }
 
+    /// Why apps have no internet, or nothing if that's all right.
+    fn network_problem(&self) -> &'static str {
+        match self.connected {
+            // Someone wants it like that.
+            _ if !self.config.is_on("network.internet") => "",
+            Connected::ToInternet => "",
+            Connected::WithoutAddress => {
+                "Apps have no internet, because Android gets no network address from this computer"
+            }
+            Connected::OnlyToComputer => "Apps have no internet. Android is only connected to this computer",
+        }
+    }
+
     fn is_running(&self) -> bool {
         matches!(self.android, Android::Running(_))
     }
@@ -419,6 +434,7 @@ impl Daemon {
         self.notifier.remove_all();
         self.woken_for_work = None;
         self.google = None;
+        self.connected = Connected::ToInternet;
         self.commands.announce("ExtrasChanged");
     }
 
@@ -556,7 +572,7 @@ impl Daemon {
                     Android::Stopped(problem) => ("stopped", problem.clone().unwrap_or_default()),
                     Android::Starting => ("starting", String::new()),
                     Android::Downloading => ("downloading", String::new()),
-                    Android::Running(_) => ("running", String::new()),
+                    Android::Running(_) => ("running", self.network_problem().into()),
                 }));
             }
             Command::Fixed { reply } => {
@@ -1152,6 +1168,12 @@ impl Daemon {
                 self.commands.announce("ExtrasChanged");
             }
             FromBridge::Google(google) => self.google_known(google),
+            FromBridge::Connected(connected) => {
+                if self.connected != connected {
+                    self.connected = connected;
+                    self.commands.announce("StatusChanged");
+                }
+            }
             FromBridge::Copied(copied) => self.copied_in_android(copied),
             FromBridge::Notification(notification) => self.notify(notification),
             FromBridge::NotificationGone { id } => {

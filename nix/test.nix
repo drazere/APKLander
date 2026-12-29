@@ -144,6 +144,13 @@ testers.runNixOSTest {
         )
         is_running()
 
+    with subtest("A missing connection to the internet is shown"):
+        # This machine has none.
+        machine.wait_until_succeeds(
+            alice("apklander status") + " | grep -x 'Apps have no internet. Android is only connected to this computer'",
+            timeout=60,
+        )
+
     with subtest("Fixed settings reach Android and can't be changed"):
         assert fixed_settings() == [
             "appearance.dark_mode", "apps.com.android.calculator2.internet", "devices.camera"

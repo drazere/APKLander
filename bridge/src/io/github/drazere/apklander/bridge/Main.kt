@@ -51,6 +51,7 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
     private val notifications = Notifications(
         system, handler, { id, isQuiet, content -> connection?.notification(id, isQuiet, content) }, { connection?.notificationGone(it) },
     )
+    private val internet = system.internet(handler) { connection?.connected(it) }
     private val settings = Settings(system, { name, value -> handler.post { set(name, value) } }) { handler.post(listApps) }
 
     /** Minutes without an app until Android sleeps. It stays awake if this is null, so that messages arrive. */
@@ -97,7 +98,10 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
     fun serve(fd: Int) {
         log("daemon connected")
         handler.post {
-            connection = Connection(fd).also { it.hello() }
+            connection = Connection(fd).also {
+                it.hello()
+                it.connected(internet.known)
+            }
             idleSince = null
             allowSleep()
             worker.execute {

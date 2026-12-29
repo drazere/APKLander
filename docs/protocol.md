@@ -1,4 +1,4 @@
-# Bridge protocol, version 11
+# Bridge protocol, version 12
 
 How the daemon (Linux) and the bridge (Android) talk to each other.
 
@@ -54,6 +54,7 @@ How the daemon (Linux) and the bridge (Android) talk to each other.
 | 13 | An app copied something | Like 18 in the other direction. It's sent when the clipboard was cleared even if copied text isn't shared, because Android does that by itself after an hour |
 | 14 | New or changed notification | `notification: u32, quiet: u32 (1 if it isn't news), kind: u32 (0 other, 1 message, 2 email, 3 call), urgency: u32 (0 low, 1 normal, 2 critical), click: u32, width: u32, height: u32, buttons: u32`, then `click: u32, length: u32, label: str of that length` for each button, then package, name of the app and title, each as `length: u32, str of that length`, then `text: str`. `click` says what happens then: 0 nothing, 1 a screen opens, 2 something in the background, 3 the button takes a reply. If there is a picture, it's attached as a file descriptor, as RGBA without padding |
 | 15 | A notification is gone | `notification: u32`. Not sent if the daemon has dismissed it |
+| 16 | How Android is connected | `connected: u32 (0 to the internet, 1 without a network address, 2 with an address but without the internet)`. Sent after connecting and whenever it changes, but anything other than 0 only once it has lasted for 20 seconds |
 
 The bridge sends the list of apps with a launcher icon after connecting, and again in full whenever it changes.
 

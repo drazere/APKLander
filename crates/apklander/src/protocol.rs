@@ -9,7 +9,7 @@ use crate::{
     window::{Buffer, BufferId, KeyAction, Plane, TouchPhase, WindowId},
 };
 
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 
 /// A generous limit for one message. File descriptors don't count.
 pub const MAX_MESSAGE: usize = 4096;
@@ -64,6 +64,14 @@ pub enum Clipboard {
     /// A password, for example.
     Secret,
     Cleared,
+}
+
+/// How Android is connected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Connected {
+    ToInternet,
+    WithoutAddress,
+    OnlyToComputer,
 }
 
 /// Which kind of Google's services Android has.
@@ -255,6 +263,7 @@ pub enum FromBridge {
         percent: u32,
     },
     Google(Google),
+    Connected(Connected),
     Notification(Notification),
     /// The app has removed it, or it was clicked.
     NotificationGone {
@@ -440,6 +449,11 @@ impl FromBridge {
                 })
             }
             15 => Self::NotificationGone { id: data.u32()? },
+            16 => Self::Connected(match data.u32()? {
+                0 => Connected::ToInternet,
+                1 => Connected::WithoutAddress,
+                _ => Connected::OnlyToComputer,
+            }),
             other => return Err(format!("unknown message type {other} from the bridge").into()),
         })
     }
@@ -615,6 +629,16 @@ mod tests {
         assert_eq!((request, file), (6, expected));
         assert!(FromBridge::decode(&data, vec![]).is_err());
         assert!(FromBridge::decode(&data[..22], vec![fd()]).is_err());
+    }
+
+    #[test]
+    fn decodes_how_android_is_connected() {
+        let decode = |connected| match FromBridge::decode(&words(&[16, connected]), vec![]) {
+            Ok(FromBridge::Connected(connected)) => connected,
+            other => panic!("wrong message: {other:?}"),
+        };
+        let expected = [Connected::ToInternet, Connected::WithoutAddress, Connected::OnlyToComputer];
+        assert_eq!([decode(0), decode(1), decode(2)], expected);
     }
 
     #[test]

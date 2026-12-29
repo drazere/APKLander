@@ -262,6 +262,29 @@ Settings in `/etc/apklander/config.toml` apply to everyone on the computer and c
 | `tests/app` | Small Android apps for testing how apps are installed |
 | `probes` | Early experiments |
 
+## Troubleshooting
+
+### Apps have no internet
+
+If Android isn't connected, APKLander's settings and `apklander status` say so. The usual reason is a firewall on this
+computer that doesn't let Android ask for a network address. The following lets Android through, and opens nothing to
+other computers. Android notices it within about two minutes.
+
+With `ufw`:
+
+```bash
+sudo ufw allow in on waydroid0 to any port 67 proto udp
+sudo ufw allow in on waydroid0 to any port 53
+sudo ufw route allow in on waydroid0
+```
+
+With `firewalld`, except on Fedora, where Waydroid does it by itself:
+
+```bash
+sudo firewall-cmd --permanent --zone=trusted --add-interface=waydroid0
+sudo firewall-cmd --reload
+```
+
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
