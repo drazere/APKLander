@@ -314,6 +314,8 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
             // Not every notification still leads somewhere.
             val hasOpened = notification != 0 && clickError == null && system.waitForTask(window.displayId)
             if (window.isClosed) return@thread
+            if (!hasOpened) system.waitForStorage()
+            if (window.isClosed) return@thread
             val error = if (hasOpened) null else system.launch(packageName, window.displayId)
             handler.post {
                 if (windows[id] !== window) return@post

@@ -90,6 +90,7 @@ internal class AndroidSystem {
         ConnectivityManager::class.java.getMethod("setFirewallChainEnabled", int, Boolean::class.javaPrimitiveType)
 
     @Volatile var iconBadge = true
+    private var storageIsReady = false
 
     private val inputManagerClass = Class.forName("android.hardware.input.InputManager")
     private val inputManager = inputManagerClass.getMethod("getInstance").invoke(null)
@@ -395,6 +396,27 @@ internal class AndroidSystem {
     fun tasks(display: Int): List<Int> =
         (rootTasksOnDisplay.invoke(taskManager, display) as List<*>).map { it!!.javaClass.getField("taskId").getInt(it) }
 
+    /**
+     * Android runs apps up to a second before the files that they share can be read, and some crash from that. Gives up
+     * after a while, because most apps do without them.
+     */
+    @Synchronized
+    fun waitForStorage() {
+        if (storageIsReady) return
+        val end = SystemClock.uptimeMillis() + STORAGE_TIMEOUT_MS
+        while (true) {
+            // Fails until Android's list of media files has found the storage.
+            val error = run("content", "query", "--uri", "content://media/external_primary/file", "--projection", "_id", "--where", "_id=0")
+            if (error == null) break
+            if (SystemClock.uptimeMillis() > end) {
+                log("opening apps without the shared storage: $error")
+                break
+            }
+            Thread.sleep(STORAGE_POLL_MS)
+        }
+        storageIsReady = true
+    }
+
     /** Returns whether an app has opened a screen on the display soon. */
     fun waitForTask(display: Int): Boolean {
         repeat(20) {
@@ -481,6 +503,8 @@ internal class AndroidSystem {
         const val NO_DEVICE = "02:00:00:00:00:00" // The address of a device that doesn't exist.
         const val INJECT_ASYNC = 0
         const val WAYDROID_SUSPEND = 3 // IHardware.suspend()
+        const val STORAGE_TIMEOUT_MS = 10_000L
+        const val STORAGE_POLL_MS = 100L
         const val NANOS_PER_MS = 1_000_000L
         const val ICON_SIZE = 192 // What apps draw their icons for on the sharpest screens.
         const val BADGE_GREEN = 0xFF3DDC84.toInt()
