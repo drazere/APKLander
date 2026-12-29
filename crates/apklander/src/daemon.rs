@@ -7,7 +7,7 @@ use std::{
     hash::{BuildHasher, RandomState},
     os::fd::{AsFd, OwnedFd},
     path::Path,
-    sync::mpsc,
+    sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
@@ -28,6 +28,7 @@ use crate::{
     launcher::{self, Launcher},
     media::{Control, Players, Wish},
     notifications::{Effect, Notification, Notifier, Reaction},
+    packages::{self, Known, Package},
     protocol::{
         AppAction, AppFile, Click, Clipboard, Connected, Copied, DisplaySize, Extra, FromBridge, Google,
         RequestId, ToBridge, VERSION,
@@ -63,6 +64,9 @@ const BATTERY_INTERVAL: Duration = Duration::from_secs(30);
 /// The longest text that is taken from Android's clipboard, in bytes.
 const MAX_COPIED: u64 = 4 << 20;
 
+/// The longest list of installed packages, in bytes.
+const MAX_PACKAGES: u64 = 1 << 20;
+
 const DOWNLOADING: &str =
     "Android is being downloaded, which can take some minutes. Try again when that's done";
 
@@ -93,6 +97,8 @@ struct Daemon {
     desktop_is_dark: Option<bool>,
     /// What Android's settings were last set to.
     applied: HashMap<&'static str, String>,
+    /// Everything that is installed. Empty until Android has said it.
+    packages: Arc<Vec<Package>>,
     limiter: mpsc::Sender<(Limit, Option<Reply<()>>)>,
     /// What to do as soon as Android runs.
     waiting: Vec<Work>,
@@ -229,6 +235,7 @@ pub fn run() -> Result<()> {
         config_changes,
         desktop_is_dark: None,
         applied: HashMap::new(),
+        packages: Arc::default(),
         limiter: waydroid::limiter(),
         waiting: Vec::new(),
         google: None,
@@ -627,6 +634,23 @@ impl Daemon {
                 };
                 let _ = reply.try_send(Ok(self.launcher.apps().map(info).collect()));
             }
+            Command::Packages { reply } => {
+                let is_on = |package: &str| self.config.is_on(&format!("apps.{package}.enabled"));
+                let packages =
+                    self.packages.iter().map(|package| (package.clone(), is_on(&package.package))).collect();
+                let _ = reply.try_send(Ok(packages));
+            }
+            Command::SetEnabled { packages, enabled, reply } => {
+                let set = |package| self.set(&format!("apps.{package}.enabled"), &Value::Switch(enabled));
+                let result = packages.iter().try_for_each(set).map_err(|error| error.to_string());
+                self.apply_settings();
+                let _ = reply.try_send(result);
+            }
+            Command::Known { reply } => {
+                let open = self.apps.values().map(|app| &app.package);
+                let in_use = open.chain(self.players.playing()).cloned().collect();
+                let _ = reply.try_send(Ok(Known { packages: self.packages.clone(), in_use }));
+            }
             Command::ShowInMenu { package, shown, reply } => {
                 let _ =
                     reply.try_send(self.launcher.show(&package, shown).map_err(|error| error.to_string()));
@@ -645,12 +669,25 @@ impl Daemon {
     }
 
     fn set(&mut self, key: &str, value: &Value) -> Result<()> {
+        if let Some(package) = key.strip_prefix("apps.").and_then(|rest| rest.strip_suffix(".enabled"))
+            && *value == Value::Switch(false)
+            && !self.can_turn_off(package)
+        {
+            return Err(format!(
+                "{package} can't be turned off, because Android needs it or it isn't installed"
+            )
+            .into());
+        }
         // The file may have been edited just now.
         self.config = Config::load()?;
         self.config.set(key, value)?;
         self.commands.announce(if key.starts_with("apps.") { "AppsChanged" } else { "SettingsChanged" });
         self.update_menu();
         Ok(())
+    }
+
+    fn can_turn_off(&self, package: &str) -> bool {
+        self.packages.iter().any(|known| known.package == package && known.group().is_some())
     }
 
     fn update_menu(&mut self) {
@@ -713,11 +750,7 @@ impl Daemon {
             zone if zone == "host" => desktop::time_zone(),
             zone => zone,
         };
-        // The names of all apps that have this turned off.
-        let without = |setting| {
-            let is_off = |app: &&str| !self.config.is_on(&format!("apps.{app}.{setting}"));
-            self.config.apps().filter(is_off).collect::<Vec<_>>().join(" ")
-        };
+        let without = |setting| self.config.apps_without(setting).collect::<Vec<_>>().join(" ");
         let offline = if self.config.is_on("network.internet") { without("internet") } else { "*".into() };
         // Nothing is sent until the desktop has answered.
         let dark = self.is_dark().map(|dark| ("dark_mode", dark.to_string()));
@@ -736,7 +769,12 @@ impl Daemon {
             ("notifications", self.config.is_on(NOTIFICATIONS).to_string()),
             ("sleep_after", self.sleep_after().map_or("never".into(), |minutes| minutes.to_string())),
         ];
-        dark.into_iter().chain(others).collect()
+        // Anyone can write anything into the file, but Android has to keep working. Until the packages are known, nothing
+        // is sent, because that would turn all of them on.
+        let off =
+            || self.config.apps_without("enabled").filter(|app| self.can_turn_off(app)).collect::<Vec<_>>();
+        let disabled = (!self.packages.is_empty()).then(|| ("disabled_apps", off().join(" ")));
+        dark.into_iter().chain(others).chain(disabled).collect()
     }
 
     /// Minutes, or `None` for never.
@@ -817,8 +855,12 @@ impl Daemon {
             let _ = reply.try_send(Err("Android is still starting. Try again in a moment".into()));
             return;
         }
-        if !self.launcher.has(package) {
-            let _ = reply.try_send(Err(format!("{package} isn't installed")));
+        // Not everything that runs has an icon.
+        let can_stop = action == AppAction::Stop && self.can_turn_off(package);
+        if !self.launcher.has(package) && !can_stop {
+            let is_known = self.packages.iter().any(|known| known.package == package);
+            let reason = if is_known { "is needed by Android" } else { "isn't installed" };
+            let _ = reply.try_send(Err(format!("{package} {reason}")));
             return;
         }
         let request = self.request(Request::App(reply));
@@ -1084,6 +1126,10 @@ impl Daemon {
             }
             return;
         }
+        if !self.config.is_on(&format!("apps.{package}.enabled")) && self.can_turn_off(&package) {
+            answer(Err("This app is turned off. You can turn it on again in APKLander's settings".into()));
+            return;
+        }
         if matches!(self.android, Android::Downloading) {
             answer(Err(DOWNLOADING.into()));
             return;
@@ -1242,6 +1288,13 @@ impl Daemon {
                 self.commands.announce("AppsChanged");
                 self.commands.announce("ExtrasChanged");
             }
+            FromBridge::Packages(list) => match files::read_small(list, MAX_PACKAGES) {
+                Ok(list) => {
+                    self.packages = packages::parse(&String::from_utf8_lossy(&list)).into();
+                    self.apply_settings();
+                }
+                Err(error) => eprintln!("apklander: can't read the list of packages: {error}"),
+            },
             FromBridge::Google(google) => self.google_known(google),
             FromBridge::Connected(connected) => {
                 if self.connected != connected {

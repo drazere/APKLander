@@ -25,6 +25,7 @@ use crate::{
     launcher::App,
     media::Wish,
     notifications::Reaction,
+    packages::{self, Known, Package, Running},
     protocol::{AppAction, AppFile, Extra, Installed},
     waydroid::{self, Download},
 };
@@ -52,6 +53,18 @@ pub enum Command {
     },
     Apps {
         reply: Reply<Vec<AppInfo>>,
+    },
+    /// What is installed and can be turned off, and whether it's on.
+    Packages {
+        reply: Reply<Vec<(Package, bool)>>,
+    },
+    SetEnabled {
+        packages: Vec<String>,
+        enabled: bool,
+        reply: Reply<()>,
+    },
+    Known {
+        reply: Reply<Known>,
     },
     ShowInMenu {
         package: String,
@@ -208,6 +221,12 @@ impl Service {
         let (reply, result) = async_channel::bounded(1);
         self.0.push(command(reply)).ok_or_else(stopping)?;
         result.recv().await.map_err(|_| stopping())?.map_err(fdo::Error::Failed)
+    }
+}
+
+impl Service {
+    async fn running(&self) -> fdo::Result<Vec<Running>> {
+        Ok(packages::running(&self.ask(|reply| Command::Known { reply }).await?))
     }
 }
 
@@ -378,6 +397,55 @@ impl Service {
         })
     }
 
+    /// The apps that are running, largest first. "memory" and "swap" are the bytes that ending the app would free, and
+    /// "used" says that it's open or plays something. Leaves out what Android needs. Doesn't wake Android up.
+    async fn running_apps(&self) -> fdo::Result<Vec<Dictionary>> {
+        let describe = |app: Running| {
+            HashMap::from([
+                ("package", app.package.into()),
+                ("name", app.name.into()),
+                ("system", app.system.into()),
+                ("used", app.in_use.into()),
+                ("memory", app.memory.into()),
+                ("swap", app.swap.into()),
+            ])
+        };
+        Ok(self.running().await?.into_iter().map(describe).collect())
+    }
+
+    /// Ends the running apps that aren't "used" and didn't come with Android. Returns how many.
+    async fn stop_unused(&self) -> fdo::Result<u32> {
+        let mut count = 0;
+        for app in self.running().await?.into_iter().filter(|app| !app.in_use && !app.system) {
+            self.stop(app.package).await?;
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    /// Everything that can be turned off, also what has no icon. "group" is "unneeded" for parts of Android without a use
+    /// on a computer, "optional" for those that some people use, "careful" for those that others may need, and "other"
+    /// for all other apps. Only known once Android has run.
+    async fn packages(&self) -> fdo::Result<Vec<Dictionary>> {
+        let packages = self.ask(|reply| Command::Packages { reply }).await?;
+        let describe = |(package, enabled): (Package, bool)| {
+            Some(HashMap::from([
+                ("group", package.group()?.name().into()),
+                ("package", package.package.into()),
+                ("name", package.name.into()),
+                ("system", package.system.into()),
+                ("enabled", enabled.into()),
+            ]))
+        };
+        Ok(packages.into_iter().filter_map(describe).collect())
+    }
+
+    /// Turns apps off, so that they can't run, or on again. They keep their data. The same as setting
+    /// "apps.org.example.chat.enabled" for each of them.
+    async fn set_enabled(&self, packages: Vec<String>, enabled: bool) -> fdo::Result<()> {
+        self.ask(|reply| Command::SetEnabled { packages, enabled, reply }).await
+    }
+
     /// Shows an app in the desktop's app menu, or hides it.
     async fn show_in_menu(&self, package: String, shown: bool) -> fdo::Result<()> {
         self.ask(|reply| Command::ShowInMenu { package, shown, reply }).await
@@ -539,6 +607,50 @@ fn describe_download(download: Download) -> String {
         minutes => format!("about {} hours left", minutes.div_ceil(60)),
     };
     format!("{arrived}, {speed}, {left}")
+}
+
+/// Prints what each running app uses.
+pub fn list_memory() -> Result<()> {
+    let apps: Vec<HashMap<String, OwnedValue>> = ask("RunningApps", &())?.body().deserialize()?;
+    let mut lines = Vec::new();
+    let megabytes = |bytes: u64| format!("{} MB", bytes >> 20);
+    if let Some(usage) = waydroid::measure() {
+        lines.push(format!(
+            "{:>8} {:>8}  Android with all apps",
+            megabytes(usage.memory),
+            megabytes(usage.swap)
+        ));
+    }
+    lines.push(format!("{:>8} {:>8}", "memory", "in swap"));
+    for app in apps {
+        let text =
+            |key| app.get(key).and_then(|value| value.downcast_ref::<String>().ok()).unwrap_or_default();
+        let size = |key| {
+            app.get(key).and_then(|value| value.downcast_ref::<u64>().ok()).map(megabytes).unwrap_or_default()
+        };
+        let used = app.get("used").is_some_and(|value| value.downcast_ref() == Ok(true));
+        let mark = if used { ", in use" } else { "" };
+        lines.push(format!(
+            "{:>8} {:>8}  {} ({}{mark})",
+            size("memory"),
+            size("swap"),
+            text("name"),
+            text("package")
+        ));
+    }
+    // Fails if nobody reads all of it, which is fine.
+    let _ = writeln!(std::io::stdout(), "{}", lines.join("\n"));
+    Ok(())
+}
+
+/// Ends an app, or all that nobody uses.
+pub fn kill(package: Option<&str>) -> Result<()> {
+    let Some(package) = package else {
+        let count: u32 = ask("StopUnused", &())?.body().deserialize()?;
+        println!("Ended {count} {}", if count == 1 { "app" } else { "apps" });
+        return Ok(());
+    };
+    ask("Stop", &package).map(drop)
 }
 
 /// Prints the number that people have to register with Google.

@@ -16,6 +16,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherApps
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.PackageManager.ApplicationInfoFlags
 import android.content.pm.PackageManager.NameNotFoundException
@@ -60,6 +61,15 @@ internal class InstalledApp(
     val isSystem: Boolean,
     val abi: String,
     val icon: ByteArray,
+)
+
+/** [hasScreen] is also true if it was turned off. */
+internal class InstalledPackage(
+    val packageName: String,
+    val label: String,
+    val uid: Int,
+    val isSystem: Boolean,
+    val hasScreen: Boolean,
 )
 
 /** [minimumVersion] is an API level. */
@@ -215,6 +225,47 @@ internal class AndroidSystem {
             val abi = ApplicationInfo::class.java.getField("primaryCpuAbi").get(it.applicationInfo) as String?
             InstalledApp(it.applicationInfo.packageName, it.label.toString(), isSystem, abi.orEmpty(), icon)
         }
+
+    /**
+     * Everything that is installed, also without an icon. Leaves out what is turned off, except for [disabledByUs],
+     * because we may not change what Android has turned off. Slow, because it looks up all names.
+     */
+    fun packages(disabledByUs: Set<String>): List<InstalledPackage> = with(context.packageManager) {
+        val withDisabled = PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val withScreen = queryIntentActivities(launcher, PackageManager.ResolveInfoFlags.of(withDisabled.toLong()))
+            .map { it.activityInfo.packageName }.toSet()
+        val overlayTarget = PackageInfo::class.java.getField("overlayTarget")
+        getInstalledPackages(PackageInfoFlags.of(withDisabled.toLong()))
+            // These only change how others look.
+            .filter { overlayTarget.get(it) == null }
+            .filter { it.applicationInfo.enabled || it.packageName in disabledByUs }
+            .map {
+                val app = it.applicationInfo
+                val isSystem = app.flags and ApplicationInfo.FLAG_SYSTEM != 0
+                val label = runCatching { app.loadLabel(this).toString() }.getOrDefault(it.packageName)
+                InstalledPackage(it.packageName, label, app.uid, isSystem, it.packageName in withScreen)
+            }
+    }
+
+    /**
+     * Turning an app off ends it and keeps its data. Does nothing if it isn't installed, or if Android itself has turned
+     * it off, which we may not change.
+     */
+    fun setEnabled(packageName: String, isOn: Boolean) {
+        if (version(packageName) == null) return
+        val off = PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+        val state = context.packageManager.getApplicationEnabledSetting(packageName)
+        if (state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED || (state == off) != isOn) return
+        val wanted = if (isOn) PackageManager.COMPONENT_ENABLED_STATE_DEFAULT else off
+        context.packageManager.setApplicationEnabledSetting(packageName, wanted, 0)
+    }
+
+    /** Writes to the disk which apps are turned off. */
+    fun savePackageStates() {
+        val service = Class.forName("android.app.ActivityThread").getMethod("getPackageManager").invoke(null)
+        Class.forName("android.content.pm.IPackageManager").getMethod("flushPackageRestrictionsAsUser", int).invoke(service, 0)
+    }
 
     /** An Android robot in the corner, to tell the app from a Linux app with the same name. */
     private fun drawBadge(canvas: Canvas) {

@@ -143,6 +143,50 @@ void Daemon::measure()
     });
 }
 
+void Daemon::measureApps()
+{
+    call(u"RunningApps"_s, {}, [this](const QDBusMessage &reply) {
+        const auto apps = qdbus_cast<QList<QVariantMap>>(reply.arguments().value(0));
+        const auto packageOf = [](const auto &app) { return app.toMap().value(u"package"_s).toString(); };
+        // Someone may be about to click on one of them.
+        QHash<QString, qsizetype> places;
+        for (const auto &app : std::as_const(m_running)) {
+            places.insert(packageOf(app), places.size());
+        }
+        const bool sameApps = apps.size() == places.size() && std::ranges::all_of(apps, [&](const QVariantMap &app) {
+            return places.contains(app.value(u"package"_s).toString());
+        });
+        m_running.clear();
+        m_running.resize(apps.size());
+        for (qsizetype i = 0; i < apps.size(); ++i) {
+            m_running[sameApps ? places.value(apps[i].value(u"package"_s).toString()) : i] = apps[i];
+        }
+        Q_EMIT runningChanged();
+    });
+}
+
+void Daemon::loadPackages()
+{
+    call(u"Packages"_s, {}, [this](const QDBusMessage &reply) {
+        const auto packages = qdbus_cast<QList<QVariantMap>>(reply.arguments().value(0));
+        m_packages = QVariantList(packages.begin(), packages.end());
+        Q_EMIT packagesChanged();
+    });
+}
+
+void Daemon::setEnabled(const QStringList &packages, bool enabled)
+{
+    call(u"SetEnabled"_s, {packages, enabled}, [this](const QDBusMessage &) { loadPackages(); });
+}
+
+void Daemon::stopUnused()
+{
+    call(u"StopUnused"_s, {}, [this](const QDBusMessage &reply) {
+        Q_EMIT endedUnused(reply.arguments().value(0).toInt());
+        measureApps();
+    });
+}
+
 void Daemon::loadStatus()
 {
     call(u"Status"_s, {}, [this](const QDBusMessage &reply) {
@@ -323,7 +367,7 @@ void Daemon::showInMenu(const QString &package, bool shown)
 
 void Daemon::stop(const QString &package)
 {
-    call(u"Stop"_s, {package});
+    call(u"Stop"_s, {package}, [this](const QDBusMessage &) { measureApps(); });
 }
 
 void Daemon::clearData(const QString &package)

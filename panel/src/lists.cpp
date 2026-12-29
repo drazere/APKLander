@@ -6,7 +6,7 @@
 
 using namespace Qt::StringLiterals;
 
-void AppRows::update(const QVariantMap &apps)
+void AppRows::update(const QVariantList &apps)
 {
     QList<QVariantMap> rows;
     for (const auto &app : apps) {
@@ -45,13 +45,24 @@ QVariant AppRows::data(const QModelIndex &index, int role) const
         return app.value(u"system"_s);
     case Open:
         return app.value(u"open"_s);
+    case Used:
+        return app.value(u"used"_s);
+    case Memory:
+        return app.value(u"memory"_s);
+    case Swap:
+        return app.value(u"swap"_s);
+    case Group:
+        return app.value(u"group"_s);
+    case Enabled:
+        return app.value(u"enabled"_s);
     }
     return {};
 }
 
 QHash<int, QByteArray> AppRows::roleNames() const
 {
-    return {{Package, "packageName"}, {Name, "name"}, {Icon, "iconFile"}, {System, "system"}, {Open, "open"}};
+    return {{Package, "packageName"}, {Name, "name"}, {Icon, "iconFile"}, {System, "system"}, {Open, "open"},
+            {Used, "used"}, {Memory, "memory"}, {Swap, "swap"}, {Group, "group"}, {Enabled, "isOn"}};
 }
 
 SearchList::SearchList(QObject *parent)
@@ -83,6 +94,40 @@ bool AppList::lessThan(const QModelIndex &left, const QModelIndex &right) const
     const bool leftSystem = left.data(AppRows::System).toBool();
     const bool rightSystem = right.data(AppRows::System).toBool();
     return leftSystem == rightSystem ? SearchList::lessThan(left, right) : rightSystem;
+}
+
+PackageList::PackageList(QObject *parent)
+    : SearchList(parent)
+{
+    setSourceModel(&m_rows);
+}
+
+void PackageList::setPackages(const QVariantList &packages)
+{
+    m_rows.update(packages);
+    // Only then are apps that were turned on or off just now in the right list.
+    invalidate();
+}
+
+void PackageList::setMissing(bool missing)
+{
+    m_missing = missing;
+    invalidate();
+}
+
+bool PackageList::filterAcceptsRow(int row, const QModelIndex &parent) const
+{
+    const auto app = m_rows.index(row);
+    const bool isMissing = app.data(AppRows::Group) == u"other"_s && app.data(AppRows::Enabled).toBool();
+    return isMissing == m_missing && SearchList::filterAcceptsRow(row, parent);
+}
+
+bool PackageList::lessThan(const QModelIndex &left, const QModelIndex &right) const
+{
+    const auto place = [](const QModelIndex &app) {
+        return QStringList{u"other"_s, u"unneeded"_s, u"optional"_s, u"careful"_s}.indexOf(app.data(AppRows::Group).toString());
+    };
+    return place(left) == place(right) ? SearchList::lessThan(left, right) : place(left) < place(right);
 }
 
 TimeZoneList::TimeZoneList(QObject *parent)

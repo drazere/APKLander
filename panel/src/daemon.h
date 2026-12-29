@@ -39,6 +39,11 @@ class Daemon : public QObject
     /// "memory" and "swap" are bytes, and "asleep" is true if it's frozen. Empty if it isn't running. "busy" is
     /// missing until the second measurement.
     Q_PROPERTY(QVariantMap usage READ usage NOTIFY usageChanged)
+    /// The running apps as of the last measureApps(), with "package", "name", "system", "used", "memory" and "swap". The
+    /// largest come first, but they keep their places until an app starts or ends.
+    Q_PROPERTY(QVariantList running READ running NOTIFY runningChanged)
+    /// What can be turned off, as of the last loadPackages(), with "package", "name", "group", "system" and "enabled".
+    Q_PROPERTY(QVariantList packages READ packages NOTIFY packagesChanged)
     /// What APKLander can download by itself, like "aurora-store", and whether it's "missing", "adding", "installed",
     /// "removing" or "unknown".
     Q_PROPERTY(QVariantMap extras READ extras NOTIFY extrasChanged)
@@ -69,6 +74,8 @@ public:
     static int cores() { return QThread::idealThreadCount(); }
     static bool hasBattery();
     QVariantMap usage() const { return m_usage; }
+    QVariantList running() const { return m_running; }
+    QVariantList packages() const { return m_packages; }
     QVariantMap extras() const { return m_extras; }
     QString googleId() const { return m_googleId; }
     QVariantMap progress() const { return m_progress; }
@@ -91,6 +98,11 @@ public:
     Q_INVOKABLE void hibernate();
     Q_INVOKABLE void stopAndroid();
     Q_INVOKABLE void measure();
+    Q_INVOKABLE void measureApps();
+    Q_INVOKABLE void loadPackages();
+    Q_INVOKABLE void setEnabled(const QStringList &packages, bool enabled);
+    /// Ends the apps that have no window and play nothing.
+    Q_INVOKABLE void stopUnused();
     Q_INVOKABLE void set(const QString &key, const QVariant &value);
     /// The window is the one that was clicked, which allows the app to come to the front.
     Q_INVOKABLE void open(const QString &package, QWindow *window);
@@ -111,6 +123,9 @@ Q_SIGNALS:
     void appsChanged();
     void statusChanged();
     void usageChanged();
+    void runningChanged();
+    void packagesChanged();
+    void endedUnused(int count);
     void extrasChanged();
     void googleIdChanged();
     void progressChanged();
@@ -142,6 +157,8 @@ private:
     QVariantMap m_progress;
     QString m_downloadDetails;
     QVariantMap m_usage;
+    QVariantList m_running;
+    QVariantList m_packages;
     /// Computing time that Android had used at the last measurement, in microseconds, and when that was.
     qulonglong m_cpuUsed = 0;
     QElapsedTimer m_cpuMeasured;

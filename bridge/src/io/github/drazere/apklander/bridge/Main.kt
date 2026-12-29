@@ -152,14 +152,15 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
 
     /** Slow, so not for the main thread. */
     private fun sendApps(connection: Connection) {
-        val (apps, google) = try {
-            system.installedApps() to system.google()
+        val (apps, packages, google) = try {
+            Triple(system.installedApps(), system.packages(settings.disabledApps()), system.google())
         } catch (e: Exception) {
             return log("can't list the apps: ${e.stackTraceToString()}")
         }
         handler.post {
             if (this.connection !== connection) return@post
             apps.forEach(connection::app)
+            connection.packages(packages)
             connection.google(google)
             connection.appsListed()
         }

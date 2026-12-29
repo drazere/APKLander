@@ -6,7 +6,7 @@ import android.system.OsConstants
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-internal const val PROTOCOL_VERSION = 13
+internal const val PROTOCOL_VERSION = 14
 
 /** Sends messages to the daemon. See docs/protocol.md. Only used from the main thread. */
 internal class Connection(private val fd: Int) {
@@ -88,6 +88,14 @@ internal class Connection(private val fd: Int) {
     }
 
     fun playerGone(packageName: String) = send(18) { putText(packageName) }
+
+    fun packages(packages: List<InstalledPackage>) {
+        val lines = packages.joinToString("") {
+            val flags = (if (it.isSystem) 1 else 0) or (if (it.hasScreen) 2 else 0)
+            "${it.uid}\t$flags\t${it.packageName}\t${it.label.replace('\n', ' ')}\n"
+        }
+        send(19, lines.toByteArray()) {}
+    }
 
     private fun send(type: Int, file: ByteArray? = null, fields: ByteBuffer.() -> Unit) {
         buffer.clear()

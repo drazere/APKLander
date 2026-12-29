@@ -14,6 +14,7 @@ mod keys;
 mod launcher;
 mod media;
 mod notifications;
+mod packages;
 mod protocol;
 mod waydroid;
 mod wayland;
@@ -50,6 +51,10 @@ Usage:
                           Show or change a setting, for example:
                           apklander config devices.camera off
                           apklander config apps.org.videolan.vlc.internet off
+                          apklander config apps.com.google.android.projection.gearhead.enabled off
+  apklander memory        List the running apps and what each of them uses
+  apklander kill PACKAGE  End an app, with anything it does in the background
+  apklander kill --unused End all apps that have no window and play nothing, except Android's own
   apklander status        Say whether Android is running
   apklander sleep         Let Android sleep now, until an app opens
   apklander hibernate     Let it sleep now, and move its memory to swap
@@ -83,6 +88,9 @@ fn main() -> ExitCode {
                 }
             })
         }
+        ["memory"] => dbus::list_memory(),
+        ["kill", "--unused"] => dbus::kill(None),
+        ["kill", package] => dbus::kill(Some(package)),
         ["status"] => dbus::status().map(|(android, problem)| {
             println!("Android is {}", if android == "missing" { "not downloaded" } else { &android });
             if !problem.is_empty() {

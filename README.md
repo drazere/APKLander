@@ -32,6 +32,9 @@ What works, on Wayland desktops with Waydroid 1.6:
   change it. YouTube's own app still stops at 1080p, because it uses another decoder
 - Android sleeps a minute after the last app closes, and its memory moves to swap 10 minutes later. It can also stop
   completely after some time. All of these times can be changed, and each step can be done right away
+- The panel shows how much memory each app uses, and can end one app or all that you don't use
+- Apps can be turned off, so that they never run. The panel lists what came with Android and has no use on a computer, like
+  Android Auto or Google's Assistant. It can turn all of that off at once
 - Android can also stay awake, so that messages arrive while no app is open. On battery it can still sleep
 - A settings panel for all of that, which can also stop, reset and uninstall apps
 - Android starts at login, or when it's first needed
@@ -215,7 +218,8 @@ cp setup/{apklander.rc,google-id.sh,vintf.xml} build/bridge/
 sudo setup/apklander-setup install --bridge build/bridge --arm-translator download
 ```
 
-Read that script first, because it uses root. `sudo setup/apklander-setup remove` undoes it.
+Read that script first, because it uses root. `sudo setup/apklander-setup remove` undoes it. Apps that are
+turned off stay off then, so turn them on again first.
 
 The settings panel needs Qt 6.8 or newer, KDE Frameworks and Kirigami Addons:
 
@@ -227,6 +231,9 @@ nix develop .#panel -c build/panel/apklander-settings
 
 `apklander sleep`, `apklander hibernate` and `apklander stop` have Android sleep, hibernate or stop right away. You can
 put them on a key of your desktop, for example.
+
+`apklander memory` lists the running apps with what each of them uses. `apklander kill org.videolan.vlc` ends one, and
+`apklander kill --unused` all that have no window and play nothing, except for Android's own.
 
 `apklander config` lists all settings and changes them. They are in `~/.config/apklander/config.toml`, which can
 also be edited by hand. Changes apply right away:
@@ -252,6 +259,9 @@ stop_after = "never"        # or minutes of sleep until Android stops completely
 [apps."org.videolan.vlc"]
 internet = false
 notifications = false
+
+[apps."com.google.android.projection.gearhead"]
+enabled = false             # Android Auto never runs. What Android needs to work can't be turned off
 ```
 
 Settings in `/etc/apklander/config.toml` apply to everyone on the computer and can't be changed by them.

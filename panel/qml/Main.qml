@@ -68,6 +68,16 @@ Kirigami.ApplicationWindow {
                 text: qsTr("Performance")
                 icon.name: "speedometer-symbolic"
                 page: "PerformancePage"
+            },
+            Section {
+                text: qsTr("Memory")
+                icon.name: "memory-symbolic"
+                page: "MemoryPage"
+            },
+            Section {
+                text: qsTr("Turn off apps")
+                icon.name: "system-shutdown-symbolic"
+                page: "PartsPage"
             }
         ]
     }
@@ -85,6 +95,9 @@ Kirigami.ApplicationWindow {
         }
         function onAdded(): void {
             window.showPassiveNotification(qsTr("The newest version is installed"));
+        }
+        function onEndedUnused(count: int): void {
+            window.showPassiveNotification(count === 0 ? qsTr("No unused app was running") : count === 1 ? qsTr("Ended 1 app") : qsTr("Ended %1 apps").arg(count));
         }
     }
 

@@ -1,4 +1,4 @@
-# Bridge protocol, version 13
+# Bridge protocol, version 14
 
 How the daemon (Linux) and the bridge (Android) talk to each other.
 
@@ -58,6 +58,7 @@ How the daemon (Linux) and the bridge (Android) talk to each other.
 | 16 | How Android is connected | `connected: u32 (0 to the internet, 1 without a network address, 2 with an address but without the internet)`. Sent after connecting and whenever it changes, but anything other than 0 only once it has lasted for 20 seconds |
 | 17 | An app plays something or has paused it | `playing: u32, abilities: u32 (1 next, 2 previous, 4 go to a position, added up), cover: u32 (0 none, 1 the last one, 2 a new one), position: u64, length: u64 (0 if it isn't known), speed: f32 (0 while it doesn't move)`, then package, name of the app, title and artist, each as `length: u32, str of that length`, then `album: str`. Times are in milliseconds. A new cover is attached as a file descriptor of a JPEG file |
 | 18 | An app has nothing to play anymore | `package: str` |
+| 19 | Everything that is installed | A text file is attached as a file descriptor. It has a line for each package with its user ID, flags (1 if it came with Android, 2 if it has a screen to open, added up), package and name, separated by tabs. Sent between 7 and 8. Leaves out what Android itself or its settings have turned off |
 
 The bridge sends the list of apps with a launcher icon after connecting, and again in full whenever it changes.
 
@@ -87,6 +88,7 @@ need. It answers with 11 and ends with 9, after it has sent the changed list of 
 | `timezone` | A name like `Europe/Berlin` |
 | `offline_apps` | Package names separated by spaces, or `*` for all apps |
 | `muted_apps` | Package names separated by spaces. The bridge dismisses their notifications right away |
+| `disabled_apps` | Package names separated by spaces. The bridge turns them off, and those on again that it has turned off before |
 | `cores` | How many CPU cores ARM apps are told about, or `0` for the real number. Only root on the host can really limit them |
 
 A buffer is announced once and then shown many times. After a resize, the bridge announces new buffers and never shows the

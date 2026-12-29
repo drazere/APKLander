@@ -177,6 +177,10 @@ in
                 options = {
                   internet = setting types.bool "Whether this app can use the network.";
                   notifications = setting types.bool "Whether this app can send notifications.";
+                  enabled = setting types.bool ''
+                    Whether this app can run at all. Also works for most apps that came with Android, like
+                    `com.google.android.projection.gearhead`, which is Android Auto.
+                  '';
                 };
               }
             );

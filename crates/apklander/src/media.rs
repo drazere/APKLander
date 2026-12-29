@@ -199,6 +199,11 @@ impl Players {
         self.shown.values().any(|shown| lock(&shown.state).player.playing)
     }
 
+    /// The apps that play something right now.
+    pub fn playing(&self) -> impl Iterator<Item = &String> {
+        self.shown.iter().filter(|(_, shown)| lock(&shown.state).player.playing).map(|(package, _)| package)
+    }
+
     /// Adds a player or changes it.
     pub fn show(&mut self, player: Player, cover: Cover) -> Result<()> {
         let old = self.shown.get(&player.package).and_then(|shown| lock(&shown.state).cover.clone());

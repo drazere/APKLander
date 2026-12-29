@@ -171,6 +171,7 @@ pub const APP_SETTINGS: &[Setting] = &[
         default: ON,
         help: "Let this app send notifications",
     },
+    Setting { key: "enabled", kind: Kind::Switch, default: ON, help: "Turn this app off, but keep its data" },
 ];
 
 /// Settings in this file apply to everyone on this computer and can't be changed by them. Same format.
@@ -226,6 +227,11 @@ impl Config {
     pub fn video_height(&self) -> u32 {
         let value = self.get(VIDEO).map(|value| value.to_string()).unwrap_or_default();
         value.trim_end_matches('p').parse().unwrap_or(1080)
+    }
+
+    /// The apps for which this is turned off.
+    pub fn apps_without<'a>(&'a self, setting: &str) -> impl Iterator<Item = &'a str> {
+        self.apps().filter(move |app| !self.is_on(&format!("apps.{app}.{setting}")))
     }
 
     /// The apps that have settings of their own.

@@ -12,10 +12,10 @@ class AppRows : public QAbstractListModel
     Q_OBJECT
 
 public:
-    enum Role { Package = Qt::UserRole, Name, Icon, System, Open };
+    enum Role { Package = Qt::UserRole, Name, Icon, System, Open, Used, Memory, Swap, Group, Enabled };
 
     using QAbstractListModel::QAbstractListModel;
-    void update(const QVariantMap &apps);
+    void update(const QVariantList &apps);
     int rowCount(const QModelIndex &parent = {}) const override;
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
@@ -51,13 +51,44 @@ class AppList : public SearchList
 
 public:
     explicit AppList(QObject *parent = nullptr);
-    void setApps(const QVariantMap &apps) { m_rows.update(apps); }
+    void setApps(const QVariantMap &apps) { m_rows.update(apps.values()); }
 
 protected:
     bool lessThan(const QModelIndex &left, const QModelIndex &right) const override;
 
 private:
     AppRows m_rows;
+};
+
+/// Apps in the order they come in.
+class MemoryList : public AppRows
+{
+    Q_OBJECT
+    QML_ELEMENT
+    Q_PROPERTY(QVariantList apps WRITE update)
+};
+
+/// What can be turned off, by group. Apps that belong to no group only appear once they are off.
+class PackageList : public SearchList
+{
+    Q_OBJECT
+    QML_ELEMENT
+    Q_PROPERTY(QVariantList packages WRITE setPackages)
+    /// Has only the apps that are missing otherwise.
+    Q_PROPERTY(bool missing WRITE setMissing)
+
+public:
+    explicit PackageList(QObject *parent = nullptr);
+    void setPackages(const QVariantList &packages);
+    void setMissing(bool missing);
+
+protected:
+    bool filterAcceptsRow(int row, const QModelIndex &parent) const override;
+    bool lessThan(const QModelIndex &left, const QModelIndex &right) const override;
+
+private:
+    AppRows m_rows;
+    bool m_missing = false;
 };
 
 class TimeZoneList : public SearchList

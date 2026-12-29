@@ -2,6 +2,7 @@
 package io.github.drazere.apklander.bridge
 
 import java.io.File
+import java.io.IOException
 import java.io.OutputStream
 import java.util.TimeZone
 
@@ -34,6 +35,7 @@ internal class Settings(
             onOther(key, value)
             null
         }
+        "disabled_apps" -> disable(value.split(' ').filter { it.isNotEmpty() }.toSet())
         "cores" -> setCores(value.toInt())
         "offline_apps" -> {
             offlineApps = value.split(' ').filter { it.isNotEmpty() }
@@ -61,6 +63,31 @@ internal class Settings(
         return null
     }
 
+    /** The apps that are off because of our setting. */
+    fun disabledApps(): Set<String> = File(DISABLED_APPS).let { if (it.exists()) it.readLines().toSet() else emptySet() }
+
+    /**
+     * Turns these apps off, and those on again that were turned off before. A file remembers them, so that this leaves
+     * alone what was turned off in Android's own settings.
+     */
+    private fun disable(packages: Set<String>): String? {
+        val file = File(DISABLED_APPS)
+        val before = disabledApps()
+        if (before.isEmpty() && packages.isEmpty()) return null
+        val remember = { names: Set<String> ->
+            val new = File("$file.new")
+            new.writeText(names.joinToString("\n"))
+            if (!new.renameTo(file)) throw IOException("can't replace $file")
+        }
+        remember(before + packages)
+        val change = { name: String, isOn: Boolean -> runCatching { system.setEnabled(name, isOn) }.exceptionOrNull()?.let { name to it } }
+        val problems = (before - packages).mapNotNull { change(it, true) } + packages.mapNotNull { change(it, false) }
+        // Otherwise Android does that some seconds later, and forgets it if it stops before.
+        system.savePackageStates()
+        remember(packages + problems.map { it.first })
+        return problems.takeIf { it.isNotEmpty() }?.joinToString { (name, error) -> "$name: $error" }
+    }
+
     /** Has to be called again after an app was installed, because rules are about user IDs. */
     fun updateFirewall(): String? = try {
         system.setOffline(offlineApps)
@@ -83,6 +110,7 @@ internal class Settings(
     }
 
     private companion object {
+        const val DISABLED_APPS = "/data/local/tmp/apklander/disabled-apps"
         const val KEYBOARD = "io.github.drazere.apklander.keyboard/.Keyboard"
     }
 }

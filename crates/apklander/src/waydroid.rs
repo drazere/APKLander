@@ -32,7 +32,7 @@ const SERVICE: &str = "id.waydro.Container";
 const SYSTEMD: &str = "org.freedesktop.systemd1";
 
 /// The kernel's group for everything in Android.
-const GROUP: &str = "/sys/fs/cgroup/lxc.payload.waydroid";
+pub const GROUP: &str = "/sys/fs/cgroup/lxc.payload.waydroid";
 
 pub enum State {
     NotDownloaded,

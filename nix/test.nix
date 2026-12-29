@@ -353,6 +353,43 @@ testers.runNixOSTest {
         machine.succeed(alice("apklander config appearance.system_apps on"))
         machine.wait_until_succeeds(f"grep NoDisplay=false {calculator}", timeout=10)
 
+    with subtest("The memory of apps is shown, and they can be ended"):
+        start = f"{ANDROID} am broadcast --include-stopped-packages -n {chat}/{TEST_APP}.Chat --es title Hi --es text Hi"
+        machine.succeed(start)
+        # Waydroid's shell always succeeds, whatever the command says.
+        running = f"{ANDROID} pidof {chat} | grep ."
+        machine.wait_until_succeeds(running, timeout=30)
+        machine.wait_until_succeeds(alice("apklander memory") + f" | grep -E '^ +[0-9]+ MB .*{chat}'", timeout=10)
+        machine.succeed(alice(f"apklander kill {chat}"))
+        machine.wait_until_fails(running, timeout=5)
+        machine.succeed("sleep 2")
+        machine.fail(running)
+        assert "is needed by Android" in machine.fail(alice("apklander kill com.android.systemui") + " 2>&1")
+        machine.succeed(start)
+        machine.wait_until_succeeds(running, timeout=30)
+        machine.succeed(alice("apklander kill --unused"))
+        machine.wait_until_fails(running, timeout=5)
+        machine.succeed("sleep 2")
+        machine.fail(running)
+
+    with subtest("Apps can be turned off, also Android's own"):
+        off = f"{ANDROID} pm list packages -d"
+        clock = "com.android.deskclock"
+        groups = {app["package"]["data"]: app["group"]["data"] for app in ask_daemon("Packages")}
+        assert groups["com.android.egg"] == "unneeded" and groups[clock] == "optional", groups
+        assert groups[chat] == "other" and "com.android.systemui" not in groups, groups
+        machine.succeed(alice(f"apklander config apps.{clock}.enabled off"))
+        machine.wait_until_succeeds(f"{off} | grep -x package:{clock}", timeout=30)
+        assert "is turned off" in machine.fail(alice(f"apklander run {clock}") + " 2>&1")
+        machine.succeed(alice(f"apklander config apps.{clock}.enabled on"))
+        machine.wait_until_fails(f"{off} | grep -x package:{clock}", timeout=30)
+        # Written by hand, but Android wouldn't work without it.
+        machine.succeed(alice("apklander config apps.com.android.systemui.enabled off"), "sleep 3")
+        machine.fail(f"{off} | grep -x package:com.android.systemui")
+        # Has to last, even if Android stops right after it. Checked below.
+        machine.succeed(alice("apklander config apps.com.android.egg.enabled off"))
+        machine.wait_until_succeeds(f"{off} | grep -x package:com.android.egg", timeout=30)
+
     with subtest("Android can stay awake while no app is open"):
         machine.succeed(alice("apklander config hibernation.sleep_after never"))
         time.sleep(10)
@@ -402,6 +439,7 @@ testers.runNixOSTest {
         # Software graphics can't share pictures, and the user is told so.
         machine.wait_until_succeeds("journalctl _UID=$(id -u alice) | grep \"Android can't use this computer's GPU\"", timeout=60)
         machine.succeed(f"test $(cat {CORES}) = 0-2")
+        machine.succeed(f"{ANDROID} pm list packages -d | grep -x package:com.android.egg")
         machine.succeed(f"{ANDROID} dumpsys media.player | grep -A40 OMX.google.vp9.decoder | grep 2x2-4096x3072")
         machine.succeed(alice("apklander config performance.video 1080p"))
         machine.wait_until_fails(f"test -e {VIDEO}", timeout=30)

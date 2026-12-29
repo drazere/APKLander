@@ -10,7 +10,7 @@ use crate::{
     window::{Buffer, BufferId, KeyAction, Plane, TouchPhase, WindowId},
 };
 
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 
 /// A generous limit for one message. File descriptors don't count.
 pub const MAX_MESSAGE: usize = 4096;
@@ -254,6 +254,8 @@ pub enum FromBridge {
         icon: OwnedFd,
     },
     AppsListed,
+    /// Everything that is installed, in a file. See `packages::parse`.
+    Packages(OwnedFd),
     /// Has the answer, if it's a request that asks something.
     Done {
         request: RequestId,
@@ -505,6 +507,7 @@ impl FromBridge {
                 Self::Player(player, cover)
             }
             18 => Self::PlayerGone { package: data.text() },
+            19 => Self::Packages(fds.into_iter().next().ok_or("list of packages without the list")?),
             other => return Err(format!("unknown message type {other} from the bridge").into()),
         })
     }
