@@ -1,4 +1,4 @@
-# Bridge protocol, version 12
+# Bridge protocol, version 13
 
 How the daemon (Linux) and the bridge (Android) talk to each other.
 
@@ -34,6 +34,7 @@ How the daemon (Linux) and the bridge (Android) talk to each other.
 | 18 | Something was copied on the desktop | `kind: u32 (0 text, 1 a secret such as a password, 2 nothing, because the clipboard was cleared)`. The text is attached as a file descriptor |
 | 19 | A notification was clicked | `request: u32, notification: u32, button: u32 (0 for the notification itself, or which of its buttons, from 1), window: u32 (where the screen opens, or 0), reply: str` |
 | 20 | A notification was dismissed | `notification: u32` |
+| 21 | Control what an app plays | `control: u32 (0 play, 1 pause, 2 stop, 3 next, 4 previous, 5 go to a position), position: u64, package: str`. The position is in milliseconds and only used by 5 |
 
 ## Bridge to daemon
 
@@ -55,6 +56,8 @@ How the daemon (Linux) and the bridge (Android) talk to each other.
 | 14 | New or changed notification | `notification: u32, quiet: u32 (1 if it isn't news), kind: u32 (0 other, 1 message, 2 email, 3 call), urgency: u32 (0 low, 1 normal, 2 critical), click: u32, width: u32, height: u32, buttons: u32`, then `click: u32, length: u32, label: str of that length` for each button, then package, name of the app and title, each as `length: u32, str of that length`, then `text: str`. `click` says what happens then: 0 nothing, 1 a screen opens, 2 something in the background, 3 the button takes a reply. If there is a picture, it's attached as a file descriptor, as RGBA without padding |
 | 15 | A notification is gone | `notification: u32`. Not sent if the daemon has dismissed it |
 | 16 | How Android is connected | `connected: u32 (0 to the internet, 1 without a network address, 2 with an address but without the internet)`. Sent after connecting and whenever it changes, but anything other than 0 only once it has lasted for 20 seconds |
+| 17 | An app plays something or has paused it | `playing: u32, abilities: u32 (1 next, 2 previous, 4 go to a position, added up), cover: u32 (0 none, 1 the last one, 2 a new one), position: u64, length: u64 (0 if it isn't known), speed: f32 (0 while it doesn't move)`, then package, name of the app, title and artist, each as `length: u32, str of that length`, then `album: str`. Times are in milliseconds. A new cover is attached as a file descriptor of a JPEG file |
+| 18 | An app has nothing to play anymore | `package: str` |
 
 The bridge sends the list of apps with a launcher icon after connecting, and again in full whenever it changes.
 
@@ -65,6 +68,9 @@ APKLander's keyboard app, which the bridge turns on the first time, types those.
 The bridge gives each notification a number. It leaves out those that Android has about itself, those that only say what
 an app is doing right now, and summaries of a group. Android only lets few programs open an app's screen from its
 notification, so the bridge registers itself as the app of a companion device, like a watch, which doesn't exist.
+
+The desktop gets one player for each app, for what the app offers to headphones and lock screens on a phone. Android stays
+awake while one of them plays. The bridge sends all of them after connecting, and again whenever something changes.
 
 An app file is an `.apk`, or a ZIP file with the parts of one app: `.xapk`, `.apks` or `.apkm`. The bridge answers with
 message 10, then 11 while it installs the app, and always ends with 9. It reads one file at a time.

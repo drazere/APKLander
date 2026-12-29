@@ -23,6 +23,8 @@ What works, on Wayland desktops with Waydroid 1.6:
 - Apps follow the desktop's dark mode and this computer's time zone
 - Notifications of apps show up like those of other programs. A click opens the right chat or email, buttons work, and
   on desktops that can do that, you can reply right there. They can be turned off for one app or for all of them
+- The desktop's player controls and media keys work for music and videos in apps, and show the title and cover. Music goes
+  on when you close the app's window, and Android stays awake until it's paused
 - The internet can be turned off for one app or for all of them
 - The camera, microphone and location can be turned off for all apps
 - The number of CPU cores Android may use can be limited, and the panel shows how many it's using
@@ -239,7 +241,7 @@ camera = false
 cores = 4
 
 [hibernation]
-sleep_after = 1             # minutes without an app until Android sleeps. "never" keeps it awake for messages
+sleep_after = 1             # minutes without an app or music until Android sleeps. "never": stay awake for messages
 sleep_on_battery = false    # true: sleep right away while the computer runs on its battery
 after = 10                  # minutes of sleep until Android's memory moves to swap, or "never"
 stop_after = "never"        # or minutes of sleep until Android stops completely

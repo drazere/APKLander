@@ -23,6 +23,7 @@ use crate::{
     Result, android,
     config::Value,
     launcher::App,
+    media::Wish,
     notifications::Reaction,
     protocol::{AppAction, AppFile, Extra, Installed},
     waydroid::{self, Download},
@@ -75,6 +76,11 @@ pub enum Command {
         /// The version with Google's apps.
         google: bool,
         reply: Reply<()>,
+    },
+    /// Someone used the desktop's controls for what this app plays.
+    Media {
+        package: String,
+        wish: Wish,
     },
     /// Android was downloaded by something else.
     Downloaded,

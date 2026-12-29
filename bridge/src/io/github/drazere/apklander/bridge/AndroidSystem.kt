@@ -29,6 +29,7 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.Icon
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.session.MediaSessionManager
 import android.net.ConnectivityManager
 import android.os.Handler
 import android.os.IBinder
@@ -145,6 +146,13 @@ internal class AndroidSystem {
         NotificationListenerService::class.java
             .getMethod("registerAsSystemService", Context::class.java, ComponentName::class.java, int)
             .invoke(listener, context, ComponentName(SHELL_PACKAGE, "apklander"), 0)
+    }
+
+    /** Only once, because Android refuses to prepare the classes for this a second time. */
+    fun mediaSessions(): MediaSessionManager {
+        // Android does this for apps, and we aren't one.
+        Class.forName("android.app.ActivityThread").getMethod("initializeMainlineModules").invoke(null)
+        return create(MediaSessionManager::class.java)
     }
 
     fun picture(icon: Icon, size: Int): Picture? {

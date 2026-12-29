@@ -51,6 +51,10 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
     private val notifications = Notifications(
         system, handler, { id, isQuiet, content -> connection?.notification(id, isQuiet, content) }, { connection?.notificationGone(it) },
     )
+    private val media = Media(
+        system::mediaSessions, handler, system::label, { player, cover, picture -> connection?.player(player, cover, picture) },
+        { connection?.playerGone(it) }, { if (it) stayAwake() else allowSleep() },
+    )
     private val internet = system.internet(handler) { connection?.connected(it) }
     private val settings = Settings(system, { name, value -> handler.post { set(name, value) } }) { handler.post(listApps) }
 
@@ -102,6 +106,7 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
                 it.hello()
                 it.connected(internet.known)
             }
+            media.tellAll()
             idleSince = null
             allowSleep()
             worker.execute {
@@ -208,6 +213,13 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
                 return connection.done(id, error)
             }
             20 -> return notifications.dismiss(id)
+            21 -> {
+                // It may have been asleep, and the app needs a moment before it plays.
+                stayAwake()
+                val position = message.long
+                media.control(message.text(), Control.entries[id], position)
+                return allowSleep()
+            }
             15 -> return worker.execute {
                 var number: String? = null
                 val error = attempt {
@@ -341,7 +353,7 @@ internal class Bridge(private val system: AndroidSystem, private val handler: Ha
     }
 
     private fun allowSleep() {
-        if (windows.isNotEmpty() || filesInWork > 0 || idleSince != null) return
+        if (windows.isNotEmpty() || filesInWork > 0 || media.isPlaying || idleSince != null) return
         idleSince = SystemClock.uptimeMillis()
         planSleep()
     }

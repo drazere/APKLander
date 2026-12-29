@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The messages between the daemon and the Android bridge. Described in docs/protocol.md.
 
-use std::os::fd::OwnedFd;
+use std::{os::fd::OwnedFd, time::Duration};
 
 use crate::{
     Result,
+    media::{Control, Cover, Player},
     notifications::{Effect, Kind, Notification, Picture, Urgency},
     window::{Buffer, BufferId, KeyAction, Plane, TouchPhase, WindowId},
 };
 
-pub const VERSION: u32 = 12;
+pub const VERSION: u32 = 13;
 
 /// A generous limit for one message. File descriptors don't count.
 pub const MAX_MESSAGE: usize = 4096;
@@ -185,6 +186,11 @@ pub enum ToBridge<'a> {
     Dismiss {
         notification: u32,
     },
+    /// Control what an app plays.
+    Control {
+        package: &'a str,
+        control: Control,
+    },
 }
 
 /// A click on a notification. Its buttons count from 1, and 0 is the notification itself.
@@ -269,6 +275,11 @@ pub enum FromBridge {
     NotificationGone {
         id: u32,
     },
+    /// An app plays something or has paused it.
+    Player(Player, Cover),
+    PlayerGone {
+        package: String,
+    },
     /// Something was copied in Android. `None` if its clipboard was cleared.
     Copied(Option<Copied>),
 }
@@ -339,6 +350,17 @@ impl ToBridge<'_> {
                 out.u32(19).u32(request).u32(notification).u32(button).u32(window.unwrap_or(0)).text(reply)
             }
             Self::Dismiss { notification } => out.u32(20).u32(notification),
+            Self::Control { package, control } => {
+                let (control, position) = match control {
+                    Control::Play => (0, Duration::ZERO),
+                    Control::Pause => (1, Duration::ZERO),
+                    Control::Stop => (2, Duration::ZERO),
+                    Control::Next => (3, Duration::ZERO),
+                    Control::Previous => (4, Duration::ZERO),
+                    Control::Seek(position) => (5, position),
+                };
+                out.u32(21).u32(control).u64(position.as_millis() as u64).text(package)
+            }
         };
         out.0
     }
@@ -454,6 +476,35 @@ impl FromBridge {
                 1 => Connected::WithoutAddress,
                 _ => Connected::OnlyToComputer,
             }),
+            17 => {
+                let (playing, abilities) = (data.u32()? != 0, data.u32()?);
+                let cover = match (data.u32()?, fds.into_iter().next()) {
+                    (1, _) => Cover::Same,
+                    (2, Some(picture)) => Cover::New(picture),
+                    _ => Cover::None,
+                };
+                let position = Duration::from_millis(data.u64()?);
+                let length = Some(Duration::from_millis(data.u64()?)).filter(|length| !length.is_zero());
+                let speed = f32::from_le_bytes(data.bytes()?);
+                let (package, app) = (data.text_with_length()?, data.text_with_length()?);
+                let (title, artist) = (data.text_with_length()?, data.text_with_length()?);
+                let player = Player {
+                    package,
+                    app,
+                    playing,
+                    can_go_next: abilities & 1 != 0,
+                    can_go_previous: abilities & 2 != 0,
+                    can_seek: abilities & 4 != 0,
+                    position,
+                    length,
+                    speed,
+                    title,
+                    artist,
+                    album: data.text(),
+                };
+                Self::Player(player, cover)
+            }
+            18 => Self::PlayerGone { package: data.text() },
             other => return Err(format!("unknown message type {other} from the bridge").into()),
         })
     }
@@ -565,6 +616,29 @@ mod tests {
         assert_eq!((new.package, new.app), ("org.example".into(), "Chat".into()));
         assert_eq!((new.title, new.text), ("Ada".into(), "Hi".into()));
         assert!(new.picture.is_none());
+    }
+
+    #[test]
+    fn decodes_a_player() {
+        let text = |text: &str| [words(&[text.len() as u32]), text.as_bytes().to_vec()].concat();
+        let start = words(&[17, 1, 5, 2, 1500, 0, 0, 0, 1f32.to_bits()]);
+        let texts = [text("org.example"), text("Music"), text("Song"), text(""), b"Album".to_vec()].concat();
+        let data = [start, texts].concat();
+        let FromBridge::Player(player, Cover::New(_)) = FromBridge::decode(&data, vec![fd()]).unwrap() else {
+            panic!("wrong message");
+        };
+        assert_eq!((player.playing, player.speed, player.length), (true, 1.0, None));
+        assert_eq!((player.can_go_next, player.can_go_previous, player.can_seek), (true, false, true));
+        assert_eq!(player.position, Duration::from_millis(1500));
+        assert_eq!((&*player.title, &*player.artist, &*player.album), ("Song", "", "Album"));
+    }
+
+    #[test]
+    fn encodes_controls() {
+        let control = |control| ToBridge::Control { package: "a.b", control }.encode();
+        assert_eq!(control(Control::Next), [words(&[21, 3, 0, 0]), b"a.b".to_vec()].concat());
+        let seek = control(Control::Seek(Duration::from_secs(2)));
+        assert_eq!(seek, [words(&[21, 5, 2000, 0]), b"a.b".to_vec()].concat());
     }
 
     #[test]

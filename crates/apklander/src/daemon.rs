@@ -26,6 +26,7 @@ use crate::{
     hibernation::{Hibernation, Step, Times},
     keys,
     launcher::{self, Launcher},
+    media::{Control, Players, Wish},
     notifications::{Effect, Notification, Notifier, Reaction},
     protocol::{
         AppAction, AppFile, Click, Clipboard, Connected, Copied, DisplaySize, Extra, FromBridge, Google,
@@ -111,6 +112,8 @@ struct Daemon {
     /// As of the last look at it. Only known while a setting depends on it.
     on_battery: bool,
     battery_checked: Option<Instant>,
+    /// What apps play.
+    players: Players,
     notifier: Notifier,
     /// Those of apps that still exist in Android, by the bridge's numbers.
     notifications: HashMap<u32, Notified>,
@@ -197,6 +200,10 @@ pub fn run() -> Result<()> {
     let notifier = Notifier::start(move |reaction| {
         queue.push(Command::Notification(reaction));
     });
+    let queue = commands.queue();
+    let players = Players::new(move |package, wish| {
+        queue.push(Command::Media { package, wish });
+    })?;
     println!("apklander: ready");
     let mut daemon = Daemon {
         backend,
@@ -223,6 +230,7 @@ pub fn run() -> Result<()> {
         hibernation: Hibernation::default(),
         on_battery: false,
         battery_checked: None,
+        players,
         notifier,
         notifications: HashMap::new(),
         desktop_has_sound: false,
@@ -432,6 +440,7 @@ impl Daemon {
         // Nothing in Android would hear about clicks on them anymore.
         self.notifications.clear();
         self.notifier.remove_all();
+        self.players.remove_all();
         self.woken_for_work = None;
         self.google = None;
         self.connected = Connected::ToInternet;
@@ -611,6 +620,8 @@ impl Daemon {
                 self.apply_settings();
             }
             Command::Notification(reaction) => self.notification_used(reaction),
+            Command::Media { package, wish: Wish::Open } => self.open(package, None, None, None),
+            Command::Media { package, wish: Wish::Control(control) } => self.control(&package, control),
             Command::Android(outcome) => self.android_found(outcome),
         }
     }
@@ -858,7 +869,7 @@ impl Daemon {
     /// Freezes Android again if it was only woken up for a request. Returns when to call this again.
     fn refreeze(&mut self) -> Option<Duration> {
         let last_work = self.woken_for_work?;
-        if !self.apps.is_empty() || self.sleep_after().is_none() {
+        if !self.apps.is_empty() || self.players.is_playing() || self.sleep_after().is_none() {
             // From here on the bridge decides.
             self.woken_for_work = None;
             return None;
@@ -912,6 +923,9 @@ impl Daemon {
             Android::Downloading => DOWNLOADING,
             Android::Running(_) if how == Rest::Stop => "",
             Android::Running(_) if !self.apps.is_empty() => "Android can't sleep while an app is open",
+            Android::Running(_) if self.players.is_playing() => {
+                "Android can't sleep while an app plays something"
+            }
             Android::Running(_) if !self.requests.is_empty() => {
                 "Android is still busy. Try again in a moment"
             }
@@ -1002,6 +1016,16 @@ impl Daemon {
             }
             Some(Effect::None) | None => {}
         }
+    }
+
+    /// Does in an app what the user did with the desktop's controls for it.
+    fn control(&mut self, package: &str, control: Control) {
+        if self.is_running() && self.apps.is_empty() {
+            unfreeze();
+            // The bridge keeps it awake for a while, because the app doesn't play right away.
+            self.woken_for_work = None;
+        }
+        self.send(&ToBridge::Control { package, control });
     }
 
     fn click(&mut self, click: Click, window: Option<WindowId>, reply: &str) {
@@ -1180,6 +1204,15 @@ impl Daemon {
                 self.notifications.remove(&id);
                 self.notifier.remove(id);
             }
+            FromBridge::Player(player, cover) => {
+                if !launcher::is_package_name(&player.package) {
+                    return eprintln!("apklander: {:?} plays something, but isn't an app", player.package);
+                }
+                if let Err(error) = self.players.show(player, cover) {
+                    eprintln!("apklander: can't show what an app plays: {error}");
+                }
+            }
+            FromBridge::PlayerGone { package } => self.players.remove(&package),
             FromBridge::Done { request, result } => match self.requests.remove(&request) {
                 Some(Request::App(reply)) => drop(reply.try_send(result.map(drop))),
                 Some(Request::GoogleId(reply)) => drop(reply.try_send(result)),

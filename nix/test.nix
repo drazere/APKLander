@@ -54,6 +54,7 @@ testers.runNixOSTest {
       environment.systemPackages = [
         pkgs.glib
         pkgs.mako
+        pkgs.playerctl
       ];
       # Shows notifications.
       services.dbus.packages = [ pkgs.mako ];
@@ -277,6 +278,44 @@ testers.runNixOSTest {
         machine.fail(in_android)
         machine.succeed(alice(f"apklander config apps.{chat}.notifications on"))
 
+    with subtest("The desktop controls what apps play"):
+        def player(command, expected, timeout=30):
+            wanted = f"grep -x '{expected}'"
+            machine.wait_until_succeeds(alice(f"playerctl -p apklander.{chat} {command}") + f" | {wanted}", timeout=timeout)
+
+        machine.fail(alice("playerctl status"))
+        machine.succeed(f"{ANDROID} am start-foreground-service -n {chat}/{TEST_APP}.Player")
+        player("status", "Playing")
+        player("metadata title", "First")
+        player("metadata artist", "Ada & Bob")
+        cover = machine.succeed(alice("playerctl metadata mpris:artUrl")).strip().removeprefix("file://")
+        machine.succeed(f"head -c 3 {cover} | od -An -tx1 | grep 'ff d8 ff'")
+
+        machine.succeed(alice("playerctl position 300"))
+        player("position", "30[0-9][.].*")
+        machine.succeed(alice("playerctl play-pause"))
+        player("status", "Paused")
+        machine.succeed(alice("playerctl next"))
+        player("metadata title", "Second")
+        player("status", "Playing")
+        machine.fail(f"test -e {cover}")
+
+    asleep = f"grep -x 'frozen 1' {GROUP}/cgroup.events"
+    awake = f"grep -x 'frozen 0' {GROUP}/cgroup.events"
+    with subtest("Android stays awake while something plays"):
+        machine.succeed(alice("apklander config hibernation.sleep_after 0"))
+        time.sleep(15)
+        machine.succeed(awake)
+        assert "while an app plays something" in machine.fail(alice("apklander sleep") + " 2>&1")
+        machine.succeed(alice("playerctl pause"))
+        machine.wait_until_succeeds(asleep, timeout=30)
+        machine.succeed(alice("playerctl play"))
+        player("status", "Playing")
+        time.sleep(10)
+        machine.succeed(awake, alice("playerctl stop"))
+        machine.wait_until_fails(alice("playerctl status"), timeout=30)
+        machine.succeed(alice("apklander config hibernation.sleep_after 1"))
+
     with subtest("App files open in the settings panel"):
         for file in ["arm.apk", "parts.xapk", "parts.apks"]:
             info = machine.succeed(f"gio info -a standard::content-type /etc/test-apps/{file}")
@@ -313,8 +352,6 @@ testers.runNixOSTest {
         machine.succeed(alice("apklander config appearance.system_apps on"))
         machine.wait_until_succeeds(f"grep NoDisplay=false {calculator}", timeout=10)
 
-    asleep = f"grep -x 'frozen 1' {GROUP}/cgroup.events"
-    awake = f"grep -x 'frozen 0' {GROUP}/cgroup.events"
     with subtest("Android can stay awake while no app is open"):
         machine.succeed(alice("apklander config hibernation.sleep_after never"))
         time.sleep(10)
