@@ -12,6 +12,7 @@ use std::{
 use crate::{
     Result,
     bridge::Bridge,
+    config::Config,
     dbus::{Command, Queue},
     waydroid::{self, DownloadWatch, State},
 };
@@ -136,6 +137,12 @@ fn wait_for_bridge(start: bool) -> Result<Option<Found>> {
                         waydroid::set_up()?;
                         // That can take minutes.
                         begin = Instant::now();
+                    }
+                    // Someone else on this computer may have wanted something else. Apps also work without it.
+                    if let Err(error) =
+                        Config::load().and_then(|config| waydroid::limit_video(config.video_height()))
+                    {
+                        eprintln!("apklander: can't change the video quality of apps: {error}");
                     }
                     session = Some(waydroid::start()?);
                 }

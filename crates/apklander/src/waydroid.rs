@@ -23,6 +23,9 @@ use crate::{Result, dbus::Reply};
 /// Where `apklander-setup` puts the file that starts the bridge inside Android.
 const BRIDGE_SERVICE: &str = "/var/lib/waydroid/overlay/system/etc/init/apklander.rc";
 
+/// Where `apklander-setup` puts the limit for videos, unless it's the one that Android has by itself.
+const VIDEO_LIMIT: &str = "/var/lib/waydroid/overlay/vendor/etc/media_codecs_shaping.xml";
+
 /// The name of Waydroid's service on the system bus.
 const SERVICE: &str = "id.waydro.Container";
 
@@ -369,13 +372,26 @@ pub fn cores() -> usize {
     fs::read_to_string("/sys/devices/system/cpu/online").map_or(0, |list| count(&list))
 }
 
-/// A thread that limits how many cores Android may use, in the order it was asked to. 0 means all of them.
-pub fn core_limiter() -> mpsc::Sender<(usize, Option<Reply<()>>)> {
-    let (sender, receiver) = mpsc::channel::<(usize, Option<Reply<()>>)>();
+/// What only root can limit.
+pub enum Limit {
+    /// 0 means all of them.
+    Cores(usize),
+    /// The height of videos.
+    Video(u32),
+}
+
+/// A thread that sets limits in the order it was asked to.
+pub fn limiter() -> mpsc::Sender<(Limit, Option<Reply<()>>)> {
+    let (sender, receiver) = mpsc::channel::<(Limit, Option<Reply<()>>)>();
     thread::spawn(move || {
-        for (cores, reply) in receiver {
-            let result =
-                limit_cores(cores).map_err(|error| format!("Can't limit Android's CPU cores: {error}"));
+        for (limit, reply) in receiver {
+            let result = match limit {
+                Limit::Cores(cores) => {
+                    limit_cores(cores).map_err(|error| format!("Can't limit Android's CPU cores: {error}"))
+                }
+                Limit::Video(height) => limit_video(height)
+                    .map_err(|error| format!("Can't change the video quality of apps: {error}")),
+            };
             if let Err(error) = &result {
                 eprintln!("apklander: {error}");
             }
@@ -386,6 +402,29 @@ pub fn core_limiter() -> mpsc::Sender<(usize, Option<Reply<()>>)> {
         }
     });
     sender
+}
+
+/// Android only sees this when it starts. Before our part is in Android there is nothing to do, because each start of
+/// Android asks for this again.
+pub fn limit_video(height: u32) -> Result<()> {
+    if !Path::new(BRIDGE_SERVICE).exists() || video_limit() == height {
+        return Ok(());
+    }
+    let unit = format!("apklander-video@{height}.service");
+    start_service(&unit, "apklander-video@.service", true)?;
+    for _ in 0..50 {
+        if video_limit() == height {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!("{unit} didn't work. Its messages are in the system log").into())
+}
+
+fn video_limit() -> u32 {
+    let file = fs::read_to_string(VIDEO_LIMIT).unwrap_or_default();
+    let height = file.split_once("<!-- apklander-video ").and_then(|(_, rest)| rest.split_once(' '));
+    height.and_then(|(height, _)| height.parse().ok()).unwrap_or(1080)
 }
 
 /// Only root can do this, so it's a small service of its own. The desktop may ask for a password.

@@ -6,9 +6,10 @@
 #   apklander-setup update         Like "install", if that was done before, and with the same ARM translator
 #   apklander-setup remove
 #   apklander-setup cores NUMBER   Limit Android to so many CPU cores until it stops. 0 means all of them
+#   apklander-setup video HEIGHT   Let apps play videos up to 1080p, 1440p or 2160p. Android has to restart for this
 #   apklander-setup hibernate      Move the memory of the sleeping Android to swap
 #
-# "install", "update" and "remove" only change these, and only if needed:
+# "install", "update", "remove" and "video" only change these, and only if needed:
 #   - files in /var/lib/waydroid/overlay, which Waydroid shows inside Android. It keeps a list of its files in
 #     /var/lib/waydroid/apklander-files
 #   - with an ARM translator, the lines about ARM in /var/lib/waydroid/waydroid.cfg. Waydroid then has to apply
@@ -42,6 +43,9 @@ mirrors='excellmedia zenlayer deac-fra cytranet sinalbr'
 translator_commit=68734c52556d3d7a6db34c603dd9276915c29f2f
 translator_sha256=a142d1586c9eafb5edf62277110f2128bc03066179a6783bcaa33ee322e1cbd0
 translator_url=https://github.com/supremegamers/vendor_google_proprietary_ndk_translation-prebuilt/archive
+
+# Android reads this after its own lists of decoders, so it can change what they say. Waydroid doesn't have this file.
+video_limit=vendor/etc/media_codecs_shaping.xml
 
 arm_keys='^ro[.](product[.]cpu[.]abilist(32|64)?|dalvik[.]vm[.](native[.]bridge|isa[.]arm(64)?))[[:space:]]*='
 arm_properties='ro.product.cpu.abilist = x86_64,x86,arm64-v8a,armeabi-v7a,armeabi
@@ -360,6 +364,39 @@ limit_cores() { # $1: number of cores, or 0
   fi
 }
 
+# Apps ask Android which videos it can play. For VP9, which is what YouTube uses above 1080p, it says 2048x2048 at most.
+# The decoder itself was built for up to 4096x3072, so more than that never works. The blocks have 16x16 pixels, and
+# their number per second is enough for 60 pictures.
+limit_video() { # $1: height
+  local size blocks speed
+  case $1 in
+  1080) ;;
+  1440) size=2560x2560 blocks=25600 speed=1000000 ;;
+  2160) size=4096x3072 blocks=49152 speed=2300000 ;;
+  *) usage 2 ;;
+  esac
+  [ -s "$list" ] || fail "APKLander isn't set up in Android yet"
+  mapfile -t files < <(grep -vxF "$video_limit" "$list")
+  if [ "$1" != 1080 ]; then
+    # The daemon looks for the first comment.
+    cat >"$tmp/video.xml" <<EOF
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- apklander-video $1 -->
+<MediaCodecs>
+    <Decoders>
+        <MediaCodec name="OMX.google.vp9.decoder" type="video/x-vnd.on2.vp9" update="true">
+            <Limit name="size" min="2x2" max="$size" />
+            <Limit name="block-count" range="1-$blocks" />
+            <Limit name="blocks-per-second" range="1-$speed" />
+        </MediaCodec>
+    </Decoders>
+</MediaCodecs>
+EOF
+    put 644 "$tmp/video.xml" "$video_limit"
+  fi
+  finish_files
+}
+
 # Linux brings the memory back by itself as soon as Android uses it.
 hibernate() {
   local group=/sys/fs/cgroup/lxc.payload.waydroid part=67108864 parts
@@ -376,7 +413,7 @@ hibernate() {
 
 command=${1:-}
 case $command in
-download | install | update | remove | cores | hibernate) shift ;;
+download | install | update | remove | cores | video | hibernate) shift ;;
 -h | --help) usage 0 ;;
 *) usage 2 ;;
 esac
@@ -390,6 +427,12 @@ if [ "$command" = download ]; then
 fi
 if [ "$command" = cores ]; then
   limit_cores "${1:-}"
+  exit
+fi
+if [ "$command" = video ]; then
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  limit_video "${1:-}"
   exit
 fi
 if [ "$command" = hibernate ]; then
@@ -444,6 +487,7 @@ if [ "$command" != remove ]; then
   put 644 "$bridge/apklander.rc" etc/init/apklander.rc
   put 644 "$bridge/google-id.sh" etc/apklander/google-id.sh
   put 644 "$bridge/vintf.xml" vendor/etc/vintf/manifest/apklander.xml
+  if grep -qsxF "$video_limit" "$list"; then files+=("$video_limit"); fi
   [ -z "$translator" ] || put_translator "$translator"
   if [ -n "$keep_translator" ]; then
     mapfile -t -O ${#files[@]} files <"$list"

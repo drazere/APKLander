@@ -142,6 +142,17 @@ in
           performance.cores = setting (types.either (types.enum [ "all" ]) types.ints.positive) ''
             How many CPU cores Android may use, or `all`.
           '';
+          performance.video =
+            setting
+              (types.enum [
+                "1080p"
+                "1440p"
+                "2160p"
+              ])
+              ''
+                The highest quality of videos in apps like YouTube. More than `1080p` takes more of the processor. Apps notice
+                a change the next time Android starts.
+              '';
           hibernation = {
             sleep_after = setting minutes ''
               After how many minutes without an app Android sleeps, where 0 is right away. With `never`, it stays awake,

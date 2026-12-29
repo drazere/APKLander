@@ -1,0 +1,15 @@
+# The daemon starts this when the highest video quality in the settings changes, because only root can change Android's files.
+[Unit]
+Description=Let Android apps play videos up to %ip
+CollectMode=inactive-or-failed
+
+[Service]
+Type=oneshot
+ExecStart=@bindir@/apklander-setup video %i
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/waydroid

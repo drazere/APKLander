@@ -107,6 +107,7 @@ testers.runNixOSTest {
     USER = f"XDG_RUNTIME_DIR={RUNTIME} DBUS_SESSION_BUS_ADDRESS=unix:path={RUNTIME}/bus"
     ANDROID = "waydroid shell --"
     OVERLAY = "/var/lib/waydroid/overlay/system"
+    VIDEO = "/var/lib/waydroid/overlay/vendor/etc/media_codecs_shaping.xml"
     GROUP = "/sys/fs/cgroup/lxc.payload.waydroid"
     CORES = f"{GROUP}/cpuset.cpus"
     TEST_APP = "io.github.drazere.apklander.test"
@@ -385,6 +386,9 @@ testers.runNixOSTest {
 
     with subtest("Android can stop, and opening an app starts it again"):
         machine.succeed(alice("apklander config performance.cores 3"))
+        machine.fail(alice("apklander config performance.video 4320p"))
+        machine.succeed(alice("apklander config performance.video 2160p"))
+        machine.wait_until_succeeds(f"grep 4096x3072 {VIDEO}", timeout=30)
         machine.succeed(alice("apklander stop"))
         machine.wait_until_succeeds(alice("apklander status") + " | grep -x 'Android is stopped'", timeout=60)
         assert "Android isn't running" in machine.fail(alice("apklander hibernate") + " 2>&1")
@@ -398,6 +402,9 @@ testers.runNixOSTest {
         # Software graphics can't share pictures, and the user is told so.
         machine.wait_until_succeeds("journalctl _UID=$(id -u alice) | grep \"Android can't use this computer's GPU\"", timeout=60)
         machine.succeed(f"test $(cat {CORES}) = 0-2")
+        machine.succeed(f"{ANDROID} dumpsys media.player | grep -A40 OMX.google.vp9.decoder | grep 2x2-4096x3072")
+        machine.succeed(alice("apklander config performance.video 1080p"))
+        machine.wait_until_fails(f"test -e {VIDEO}", timeout=30)
         machine.succeed(alice("apklander config performance.cores all"))
 
     with subtest("After an update, an old bridge is explained"):

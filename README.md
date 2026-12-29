@@ -28,6 +28,8 @@ What works, on Wayland desktops with Waydroid 1.6:
 - The internet can be turned off for one app or for all of them
 - The camera, microphone and location can be turned off for all apps
 - The number of CPU cores Android may use can be limited, and the panel shows how many it's using
+- Apps like YouTube can be allowed to play videos in 1440p or 2160p (4K). This takes more of the processor, so it's 1080p
+  unless you change it
 - Android sleeps a minute after the last app closes, and its memory moves to swap 10 minutes later. It can also stop
   completely after some time. All of these times can be changed, and each step can be done right away
 - Android can also stay awake, so that messages arrive while no app is open. On battery it can still sleep
@@ -239,6 +241,7 @@ camera = false
 
 [performance]
 cores = 4
+video = "1080p"             # or "1440p" or "2160p", from the next start of Android on
 
 [hibernation]
 sleep_after = 1             # minutes without an app or music until Android sleeps. "never": stay awake for messages

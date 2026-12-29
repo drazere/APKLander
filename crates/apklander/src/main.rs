@@ -21,7 +21,7 @@ mod window;
 
 use std::{error::Error, process::ExitCode};
 
-use config::{APP_SETTINGS, Config, FIXED, SETTINGS};
+use config::{APP_SETTINGS, Config, FIXED, SETTINGS, VIDEO};
 use dbus::Rest;
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -77,7 +77,11 @@ fn main() -> ExitCode {
             Ok(())
         }),
         ["config", key, value] => {
-            Config::load().and_then(|mut config| config.set(key, &config::parse(key, value)?))
+            Config::load().and_then(|mut config| config.set(key, &config::parse(key, value)?)).inspect(|()| {
+                if *key == VIDEO {
+                    println!("Apps notice this the next time Android starts. To stop it now: apklander stop");
+                }
+            })
         }
         ["status"] => dbus::status().map(|(android, problem)| {
             println!("Android is {}", if android == "missing" { "not downloaded" } else { &android });

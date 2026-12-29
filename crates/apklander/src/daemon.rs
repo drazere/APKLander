@@ -19,7 +19,7 @@ use crate::{
     bridge::Bridge,
     config::{
         self, CLIPBOARD, CORES, Config, DARK_MODE, FIXED, HIBERNATE_AFTER, NOTIFICATIONS, RIGHT_CLICK,
-        SETTINGS, SLEEP_AFTER, SLEEP_ON_BATTERY, STOP_AFTER, SYSTEM_APPS, Value,
+        SETTINGS, SLEEP_AFTER, SLEEP_ON_BATTERY, STOP_AFTER, SYSTEM_APPS, VIDEO, Value,
     },
     dbus::{self, AppInfo, Command, Commands, DescribedFile, Reply, Rest, Work},
     desktop, files,
@@ -32,7 +32,7 @@ use crate::{
         AppAction, AppFile, Click, Clipboard, Connected, Copied, DisplaySize, Extra, FromBridge, Google,
         RequestId, ToBridge, VERSION,
     },
-    waydroid,
+    waydroid::{self, Limit},
     wayland::Wayland,
     window::{Backend, Clip, Event, Key, KeyAction, TouchPhase, WindowId},
 };
@@ -93,7 +93,7 @@ struct Daemon {
     desktop_is_dark: Option<bool>,
     /// What Android's settings were last set to.
     applied: HashMap<&'static str, String>,
-    core_limiter: mpsc::Sender<(usize, Option<Reply<()>>)>,
+    limiter: mpsc::Sender<(Limit, Option<Reply<()>>)>,
     /// What to do as soon as Android runs.
     waiting: Vec<Work>,
     /// Unknown until Android has said it.
@@ -229,7 +229,7 @@ pub fn run() -> Result<()> {
         config_changes,
         desktop_is_dark: None,
         applied: HashMap::new(),
-        core_limiter: waydroid::core_limiter(),
+        limiter: waydroid::limiter(),
         waiting: Vec::new(),
         google: None,
         connected: Connected::ToInternet,
@@ -612,6 +612,8 @@ impl Daemon {
                 self.apply_settings();
                 if key == CORES && result.is_ok() {
                     self.limit_cores(Some(reply));
+                } else if key == VIDEO && result.is_ok() {
+                    self.limit_video(Some(reply));
                 } else {
                     let _ = reply.try_send(result);
                 }
@@ -672,6 +674,7 @@ impl Daemon {
         self.update_menu();
         self.apply_settings();
         self.limit_cores(None);
+        self.limit_video(None);
     }
 
     /// How many CPU cores Android may use. 0 if that isn't limited.
@@ -685,10 +688,14 @@ impl Daemon {
     /// The limit is gone each time Android stops. The bridge separately tells apps how many cores there are.
     fn limit_cores(&self, reply: Option<Reply<()>>) {
         if self.is_running() {
-            let _ = self.core_limiter.send((self.wanted_cores(), reply));
+            let _ = self.limiter.send((Limit::Cores(self.wanted_cores()), reply));
         } else if let Some(reply) = reply {
             let _ = reply.try_send(Ok(()));
         }
+    }
+
+    fn limit_video(&self, reply: Option<Reply<()>>) {
+        let _ = self.limiter.send((Limit::Video(self.config.video_height()), reply));
     }
 
     /// Whether apps are dark. Unknown until the desktop has answered.

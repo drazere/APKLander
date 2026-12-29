@@ -116,6 +116,12 @@ pub const SETTINGS: &[Setting] = &[
         help: "How many CPU cores Android may use",
     },
     Setting {
+        key: VIDEO,
+        kind: Kind::Choice(&["1080p", "1440p", "2160p"]),
+        default: Value::Text(Cow::Borrowed("1080p")),
+        help: "Highest video quality for apps. Android has to restart for this",
+    },
+    Setting {
         key: SLEEP_AFTER,
         kind: MINUTES,
         default: Value::Number(1.0),
@@ -145,6 +151,7 @@ pub const SETTINGS: &[Setting] = &[
 const MINUTES: Kind = Kind::Count { or: "never", min: 0.0, max: 10080.0 };
 
 pub const CORES: &str = "performance.cores";
+pub const VIDEO: &str = "performance.video";
 pub const SLEEP_AFTER: &str = "hibernation.sleep_after";
 pub const SLEEP_ON_BATTERY: &str = "hibernation.sleep_on_battery";
 pub const HIBERNATE_AFTER: &str = "hibernation.after";
@@ -213,6 +220,12 @@ impl Config {
 
     pub fn is_on(&self, key: &str) -> bool {
         matches!(self.get(key), Ok(Value::Switch(true)))
+    }
+
+    /// How high the videos are that apps may play.
+    pub fn video_height(&self) -> u32 {
+        let value = self.get(VIDEO).map(|value| value.to_string()).unwrap_or_default();
+        value.trim_end_matches('p').parse().unwrap_or(1080)
     }
 
     /// The apps that have settings of their own.
@@ -488,6 +501,14 @@ mod tests {
         // An unusable value doesn't fix anything.
         assert!(!config.is_fixed("devices.location"));
         assert_eq!(config.problems().len(), 1);
+    }
+
+    #[test]
+    fn knows_the_height_of_videos() {
+        assert_eq!(config("").video_height(), 1080);
+        assert_eq!(config("[performance]\nvideo = \"2160p\"").video_height(), 2160);
+        // Android's decoder can't do more.
+        assert_eq!(config("[performance]\nvideo = \"4320p\"").video_height(), 1080);
     }
 
     #[test]

@@ -118,6 +118,23 @@ FormCard.FormCardPage {
         text: qsTr("All of Android shares these cores, and a change applies right away, also to apps that are open. Fewer keep the computer cooler and faster for other programs, but games may stutter. Apps that show details about the processor may still list all cores.")
     }
     FormCard.FormHeader {
+        title: qsTr("Videos")
+    }
+    FormCard.FormCard {
+        SettingChoice {
+            text: qsTr("Highest quality")
+            key: "performance.video"
+            choices: [
+                { text: qsTr("1080p"), value: "1080p" },
+                { text: qsTr("1440p"), value: "1440p" },
+                { text: qsTr("2160p (4K)"), value: "2160p" }
+            ]
+        }
+    }
+    FormCard.FormSectionText {
+        text: qsTr("This lets apps like YouTube offer videos above 1080p. Apps notice a change the next time Android starts, so stop Android above when it suits you. The processor decodes these videos: 1440p takes about twice as much work as 1080p, and 4K about three times as much. If videos stutter, choose less. Android's decoder can't do 8K.")
+    }
+    FormCard.FormHeader {
         title: qsTr("While no app is open")
     }
     FormCard.FormCard {
@@ -165,6 +182,6 @@ FormCard.FormCardPage {
             : qsTr("Android stays awake, so messages arrive at any time. This takes more memory and battery.")
     }
     FixedNote {
-        keys: ["performance.cores", "hibernation.sleep_after", "hibernation.sleep_on_battery", "hibernation.after", "hibernation.stop_after"]
+        keys: ["performance.cores", "performance.video", "hibernation.sleep_after", "hibernation.sleep_on_battery", "hibernation.after", "hibernation.stop_after"]
     }
 }
