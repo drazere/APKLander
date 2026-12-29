@@ -16,6 +16,7 @@ mod media;
 mod notifications;
 mod packages;
 mod protocol;
+mod shrink;
 mod waydroid;
 mod wayland;
 mod window;
@@ -101,6 +102,8 @@ fn main() -> ExitCode {
         ["hibernate"] => dbus::rest(Rest::Hibernate),
         ["stop"] => dbus::rest(Rest::Stop),
         ["daemon"] => daemon::run(),
+        // Only for our service that runs as root.
+        ["shrink", what] => shrink::run(what),
         ["--version"] => {
             println!("apklander {}", env!("CARGO_PKG_VERSION"));
             Ok(())

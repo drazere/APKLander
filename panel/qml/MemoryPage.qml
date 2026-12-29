@@ -6,6 +6,7 @@ import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kirigami.delegates as Delegates
+import org.kde.kirigamiaddons.formcard as FormCard
 import io.github.drazere.apklander
 
 Kirigami.ScrollablePage {
@@ -51,10 +52,46 @@ Kirigami.ScrollablePage {
 
         header: ColumnLayout {
             width: ListView.view.width
-            visible: page.total > 0
             spacing: 0
+            // It grows once the numbers are there, and the list would hide the top of it. The first app is at 0.
+            onHeightChanged: {
+                if (view.contentY <= 0) {
+                    Qt.callLater(view.positionViewAtBeginning);
+                }
+            }
 
+            SettingChoice {
+                id: level
+
+                Layout.fillWidth: true
+                text: qsTr("Save memory")
+                key: "performance.save_memory"
+                choices: [
+                    { text: qsTr("Off"), value: "off" },
+                    { text: qsTr("Light"), value: "light" },
+                    { text: qsTr("Moderate"), value: "moderate" },
+                    { text: qsTr("Heavy"), value: "heavy" }
+                ]
+            }
+            Controls.Label {
+                Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.largeSpacing
+                Layout.topMargin: 0
+                color: Kirigami.Theme.disabledTextColor
+                wrapMode: Text.Wrap
+                text: level.value === "off" ? qsTr("Android keeps its memory until no app is open and it goes to sleep.")
+                    : level.value === "moderate" ? qsTr("Every few minutes, files that Android hasn't used for a while leave the memory, and apps you closed at least 5 minutes ago move to swap. They take a moment longer to open.")
+                    : level.value === "heavy" ? qsTr("Apps you closed at least 5 minutes ago are ended, and may get no messages until you open them again. Parts of Android that do nothing move to swap. Apps that play or load something keep running.")
+                    : qsTr("Every few minutes, files that Android hasn't used for a while leave the memory. Android reads them again when it needs them.")
+            }
+            FixedNote {
+                keys: ["performance.save_memory"]
+            }
+            Kirigami.Separator {
+                Layout.fillWidth: true
+            }
             Kirigami.Heading {
+                visible: page.total > 0
                 Layout.fillWidth: true
                 Layout.margins: Kirigami.Units.largeSpacing
                 Layout.bottomMargin: 0
@@ -62,6 +99,7 @@ Kirigami.ScrollablePage {
                 wrapMode: Text.Wrap
             }
             Controls.Label {
+                visible: page.total > 0
                 Layout.fillWidth: true
                 Layout.margins: Kirigami.Units.largeSpacing
                 Layout.topMargin: Kirigami.Units.smallSpacing
@@ -77,6 +115,7 @@ Kirigami.ScrollablePage {
                 }
             }
             Kirigami.Separator {
+                visible: page.total > 0
                 Layout.fillWidth: true
             }
         }
@@ -123,7 +162,8 @@ Kirigami.ScrollablePage {
         }
 
         Kirigami.PlaceholderMessage {
-            anchors.centerIn: parent
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: (view.headerItem?.height ?? 0) + Kirigami.Units.gridUnit * 4
             width: parent.width - Kirigami.Units.gridUnit * 4
             visible: view.count === 0
             icon.name: "memory-symbolic"

@@ -7,7 +7,11 @@ use std::{
     hash::{BuildHasher, RandomState},
     os::fd::{AsFd, OwnedFd},
     path::Path,
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -19,7 +23,7 @@ use crate::{
     bridge::Bridge,
     config::{
         self, CLIPBOARD, CORES, Config, DARK_MODE, FIXED, HIBERNATE_AFTER, NOTIFICATIONS, RIGHT_CLICK,
-        SETTINGS, SLEEP_AFTER, SLEEP_ON_BATTERY, STOP_AFTER, SYSTEM_APPS, VIDEO, Value,
+        SAVE_MEMORY, SETTINGS, SLEEP_AFTER, SLEEP_ON_BATTERY, STOP_AFTER, SYSTEM_APPS, VIDEO, Value,
     },
     dbus::{self, AppInfo, Command, Commands, DescribedFile, Reply, Rest, Work},
     desktop, files,
@@ -33,6 +37,7 @@ use crate::{
         AppAction, AppFile, Click, Clipboard, Connected, Copied, DisplaySize, Extra, FromBridge, Google,
         RequestId, ToBridge, VERSION,
     },
+    shrink::{self, Level, Shrinker},
     waydroid::{self, Limit},
     wayland::Wayland,
     window::{Backend, Clip, Event, Key, KeyAction, TouchPhase, WindowId},
@@ -120,6 +125,9 @@ struct Daemon {
     hasher: RandomState,
     unfrozen_at: Instant,
     hibernation: Hibernation,
+    shrinker: Shrinker,
+    /// Whether taking memory back has failed before, so that the log says it only once.
+    cannot_shrink: Arc<AtomicBool>,
     /// As of the last look at it. Only known while a setting depends on it.
     on_battery: bool,
     battery_checked: Option<Instant>,
@@ -251,6 +259,8 @@ pub fn run() -> Result<()> {
         hasher: RandomState::new(),
         unfrozen_at: Instant::now(),
         hibernation: Hibernation::default(),
+        shrinker: Shrinker::default(),
+        cannot_shrink: Arc::default(),
         on_battery: false,
         battery_checked: None,
         players,
@@ -312,6 +322,7 @@ impl Daemon {
                 self.watch_battery(),
                 self.refreeze(),
                 self.hibernate(),
+                self.shrink(),
             ];
             let timeout = timeouts.into_iter().flatten().min();
             let mut others = vec![self.commands.as_fd(), self.config_changes.as_fd()];
@@ -647,9 +658,7 @@ impl Daemon {
                 let _ = reply.try_send(result);
             }
             Command::Known { reply } => {
-                let open = self.apps.values().map(|app| &app.package);
-                let in_use = open.chain(self.players.playing()).cloned().collect();
-                let _ = reply.try_send(Ok(Known { packages: self.packages.clone(), in_use }));
+                let _ = reply.try_send(Ok(self.known()));
             }
             Command::ShowInMenu { package, shown, reply } => {
                 let _ =
@@ -977,6 +986,46 @@ impl Daemon {
             }
         });
         wait
+    }
+
+    fn known(&self) -> Known {
+        let open = self.apps.values().map(|app| &app.package);
+        let in_use = open.chain(self.players.playing()).cloned().collect();
+        Known { packages: self.packages.clone(), in_use }
+    }
+
+    /// Takes back memory that nobody needs while Android is awake. Returns when to call this again.
+    fn shrink(&mut self) -> Option<Duration> {
+        let level = self.config.get(SAVE_MEMORY).map_or(Level::Off, |level| Level::new(&level.to_string()));
+        if level == Level::Off || !self.is_running() {
+            self.shrinker = Shrinker::default();
+            return None;
+        }
+        let now = Instant::now();
+        let wait = self.shrinker.wait(now);
+        if !wait.is_zero() {
+            return Some(wait);
+        }
+        // While it sleeps, all of its memory can move, and `hibernate` does that.
+        let is_asleep = waydroid::measure().is_none_or(|usage| usage.is_frozen);
+        let plan = self.shrinker.next(level, &packages::running(&self.known()), now);
+        if let Some(plan) = plan.filter(|_| !is_asleep) {
+            for package in plan.end {
+                let (reply, _) = async_channel::bounded(1);
+                self.act_on_app(&package, AppAction::Stop, reply);
+            }
+            let has_failed = self.cannot_shrink.clone();
+            std::thread::spawn(move || {
+                let result = waydroid::shrink(&shrink::instance(&plan.swap));
+                let failed_before = has_failed.swap(result.is_err(), Ordering::Relaxed);
+                if let Err(error) = result
+                    && !failed_before
+                {
+                    eprintln!("apklander: {error}");
+                }
+            });
+        }
+        Some(self.shrinker.wait(now))
     }
 
     /// Lets Android rest now because the user wants that. Opening an app ends it like any other sleep.

@@ -174,10 +174,15 @@ pub struct Running {
     pub in_use: bool,
     pub memory: u64,
     pub swap: u64,
+    pub uid: u32,
+    pub has_screen: bool,
+    /// How long its processes have worked, in hundredths of a second.
+    pub cpu: u64,
 }
 
 struct Process {
     name: String,
+    cpu: u64,
     uid: u32,
     memory: u64,
     swap: u64,
@@ -185,32 +190,55 @@ struct Process {
 
 /// The running apps, largest first. The parts that Android needs are left out. Doesn't wake Android up.
 pub fn running(known: &Known) -> Vec<Running> {
-    let mut processes = Vec::new();
-    collect(Path::new(waydroid::GROUP), &mut processes);
+    // Some may have ended by now.
+    let read_process = |id: String| {
+        let read =
+            |file| Some(String::from_utf8_lossy(&fs::read(format!("/proc/{id}/{file}")).ok()?).into_owned());
+        process(&read("status")?, &read("cmdline")?, &read("stat")?)
+    };
+    let processes: Vec<_> = process_ids().into_iter().filter_map(read_process).collect();
     sum(&processes, known)
 }
 
+/// The numbers of all processes in Android.
+pub fn process_ids() -> Vec<String> {
+    let mut ids = Vec::new();
+    collect(Path::new(waydroid::GROUP), &mut ids);
+    ids
+}
+
 /// Android puts its processes into groups of their own, one inside the other.
-fn collect(group: &Path, processes: &mut Vec<Process>) {
-    let ids = fs::read_to_string(group.join("cgroup.procs")).unwrap_or_default();
-    // Some may have ended by now.
-    processes.extend(ids.lines().filter_map(|id| {
-        let read = |file| fs::read(format!("/proc/{id}/{file}")).ok();
-        process(&String::from_utf8_lossy(&read("status")?), &String::from_utf8_lossy(&read("cmdline")?))
-    }));
+fn collect(group: &Path, ids: &mut Vec<String>) {
+    let list = fs::read_to_string(group.join("cgroup.procs")).unwrap_or_default();
+    ids.extend(list.lines().map(String::from));
     for entry in fs::read_dir(group).into_iter().flatten().flatten() {
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            collect(&entry.path(), processes);
+            collect(&entry.path(), ids);
         }
     }
 }
 
-fn process(status: &str, command: &str) -> Option<Process> {
-    let field = |name| {
-        let line = status.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))?;
-        line.split_whitespace().next()?.parse::<u64>().ok()
-    };
+/// Whether this user in Android is an app, and not Android itself.
+pub fn is_app(uid: u32) -> bool {
+    (FIRST_APP..FIRST_APP * 2).contains(&uid)
+}
+
+/// The user in Android that a process belongs to.
+pub fn user_of(id: &str) -> Option<u32> {
+    Some(status_field(&fs::read_to_string(format!("/proc/{id}/status")).ok()?, "Uid")? as u32)
+}
+
+fn status_field(status: &str, name: &str) -> Option<u64> {
+    let line = status.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))?;
+    line.split_whitespace().next()?.parse().ok()
+}
+
+fn process(status: &str, command: &str, stat: &str) -> Option<Process> {
+    let field = |name| status_field(status, name);
+    // The name comes before this, and can have spaces.
+    let numbers = stat.rsplit_once(") ")?.1.split(' ').skip(11).take(2);
     Some(Process {
+        cpu: numbers.filter_map(|number| number.parse::<u64>().ok()).sum(),
         name: command.split('\0').next()?.into(),
         uid: field("Uid")? as u32,
         memory: field("RssAnon")? * 1024,
@@ -235,7 +263,11 @@ fn sum(processes: &[Process], known: &Known) -> Vec<Running> {
             in_use: known.in_use.contains(&package.package),
             memory: 0,
             swap: 0,
+            uid: package.uid,
+            has_screen: package.has_screen,
+            cpu: 0,
         });
+        app.cpu += process.cpu;
         let all = process.memory + process.swap;
         let own = all.saturating_sub(shared);
         let swap = (own as f64 * process.swap as f64 / all.max(1) as f64) as u64;
@@ -307,16 +339,19 @@ mod tests {
     fn reads_a_process() {
         let status =
             "Name:\tx\nUid:\t10075\t10075\t10075\t10075\nRssAnon:\t    2048 kB\nVmSwap:\t       4 kB\n";
-        let found = process(status, "org.example.chat:push\0\0").unwrap();
+        let stat = "12 (a) b) S 1 1 0 0 -1 0 1 2 3 4 70 5 0 0 20";
+        let found = process(status, "org.example.chat:push\0\0", stat).unwrap();
+        assert_eq!(found.cpu, 75);
         assert_eq!((&*found.name, found.uid), ("org.example.chat:push", 10_075));
         assert_eq!((found.memory, found.swap), (2 << 20, 4 << 10));
         // Linux's own threads have no memory.
-        assert!(process("Name:\tx\nUid:\t0\t0\t0\t0\n", "").is_none());
+        assert!(process("Name:\tx\nUid:\t0\t0\t0\t0\n", "", stat).is_none());
     }
 
     #[test]
     fn adds_up_the_processes_of_an_app() {
-        let process = |name: &str, uid, memory, swap| Process { name: name.into(), uid, memory, swap };
+        let process =
+            |name: &str, uid, memory, swap| Process { name: name.into(), cpu: 1, uid, memory, swap };
         let processes = [
             process("zygote64", 0, 50, 0),
             process("zygote", 0, 30, 10),

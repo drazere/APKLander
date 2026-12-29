@@ -1,0 +1,18 @@
+# The daemon starts this now and then while Android is awake, because only root can touch the memory of other programs. What
+# comes after the @ are the users in Android whose memory moves to swap, or "files".
+[Unit]
+Description=Take back memory that Android doesn't use (%i)
+CollectMode=inactive-or-failed
+
+[Service]
+Type=oneshot
+ExecStart=@bindir@/apklander shrink %i
+TimeoutStartSec=2min
+Nice=19
+IOSchedulingClass=idle
+CapabilityBoundingSet=CAP_SYS_NICE CAP_SYS_PTRACE
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict

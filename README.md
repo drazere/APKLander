@@ -33,6 +33,9 @@ What works, on Wayland desktops with Waydroid 1.6:
 - Android sleeps a minute after the last app closes, and its memory moves to swap 10 minutes later. It can also stop
   completely after some time. All of these times can be changed, and each step can be done right away
 - The panel shows how much memory each app uses, and can end one app or all that you don't use
+- Memory that Android doesn't use goes back to the computer while you use apps. There are three levels: light forgets files
+  that weren't used for a while, moderate also moves closed apps to swap, and heavy ends closed apps instead and moves
+  unused parts of Android to swap. It's light unless you change it, and needs Linux 6.9 or newer to forget files
 - Apps can be turned off, so that they never run. The panel lists what came with Android and has no use on a computer, like
   Android Auto or Google's Assistant. It can turn all of that off at once
 - Android can also stay awake, so that messages arrive while no app is open. On battery it can still sleep
@@ -249,6 +252,7 @@ camera = false
 [performance]
 cores = 4
 video = "1080p"             # or "1440p" or "2160p", from the next start of Android on
+save_memory = "light"       # or "off", "moderate" or "heavy". With heavy, closed apps may get no messages
 
 [hibernation]
 sleep_after = 1             # minutes without an app or music until Android sleeps. "never": stay awake for messages

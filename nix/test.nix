@@ -372,6 +372,30 @@ testers.runNixOSTest {
         machine.succeed("sleep 2")
         machine.fail(running)
 
+    with subtest("Memory that Android doesn't use can be taken back"):
+        def reclaim(what):
+            machine.succeed(f"systemctl start apklander-shrink@{what}.service")
+
+        def number(name):
+            return int(machine.succeed(f"awk '$1 == \"{name}\" {{ print $2 }}' {GROUP}/memory.stat"))
+
+        machine.succeed(f"{ANDROID} sh -c 'cat /system/framework/*.jar /system/app/*/*.apk /system/priv-app/*/*.apk >/dev/null'")
+        before = number("file")
+        reclaim("files")
+        assert number("file") < before - 30_000_000, (before, number("file"))
+        machine.succeed(start)
+        machine.wait_until_succeeds(running, timeout=30)
+        user = machine.succeed(f"stat -c %u /proc/$(pgrep -f '^{chat}')").strip()
+        reclaim(user)
+        machine.wait_until_succeeds(f"test $(awk '/^VmSwap/ {{ print $2 }}' /proc/$(pgrep -f '^{chat}')/status) -gt 1000", timeout=5)
+        machine.succeed(running, alice(f"apklander kill {chat}"))
+        # Not apps, but parts of Android.
+        machine.fail("systemctl start apklander-shrink@1000.service")
+        machine.fail(alice("apklander config performance.save_memory all"))
+        # The daemon may do this without a password.
+        machine.succeed(alice("systemd-run --user --wait systemctl start --no-ask-password apklander-shrink@files.service"))
+        machine.fail(alice("systemd-run --user --wait systemctl start --no-ask-password apklander-shrink@1000.service"))
+
     with subtest("Apps can be turned off, also Android's own"):
         off = f"{ANDROID} pm list packages -d"
         clock = "com.android.deskclock"

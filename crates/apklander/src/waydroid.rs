@@ -459,6 +459,12 @@ pub fn free_memory(may_ask: bool) -> Result<()> {
         .map_err(|error| format!("can't move Android's memory to swap: {error}").into())
 }
 
+/// Takes memory back from the awake Android. `what` is for the service. Returns before that is done.
+pub fn shrink(what: &str) -> Result<()> {
+    start_service(&format!("apklander-shrink@{what}.service"), "apklander-shrink@.service", false)
+        .map_err(|error| format!("can't take back memory that Android doesn't use: {error}").into())
+}
+
 pub fn stop() -> Result<()> {
     // Its own process for the session ends too.
     call_with::<()>(&container()?, "Stop", &(true,))

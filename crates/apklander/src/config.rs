@@ -122,6 +122,12 @@ pub const SETTINGS: &[Setting] = &[
         help: "Highest video quality for apps. Android has to restart for this",
     },
     Setting {
+        key: SAVE_MEMORY,
+        kind: Kind::Choice(&["off", "light", "moderate", "heavy"]),
+        default: Value::Text(Cow::Borrowed("light")),
+        help: "How much memory to take back from Android while it's awake. heavy also ends closed apps",
+    },
+    Setting {
         key: SLEEP_AFTER,
         kind: MINUTES,
         default: Value::Number(1.0),
@@ -152,6 +158,7 @@ const MINUTES: Kind = Kind::Count { or: "never", min: 0.0, max: 10080.0 };
 
 pub const CORES: &str = "performance.cores";
 pub const VIDEO: &str = "performance.video";
+pub const SAVE_MEMORY: &str = "performance.save_memory";
 pub const SLEEP_AFTER: &str = "hibernation.sleep_after";
 pub const SLEEP_ON_BATTERY: &str = "hibernation.sleep_on_battery";
 pub const HIBERNATE_AFTER: &str = "hibernation.after";

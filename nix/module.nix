@@ -153,6 +153,19 @@ in
                 The highest quality of VP9 videos in apps. YouTube's own app stops at 1080p either way. More than `1080p`
                 takes more of the processor. Apps notice a change the next time Android starts.
               '';
+          performance.save_memory =
+            setting
+              (types.enum [
+                "off"
+                "light"
+                "moderate"
+                "heavy"
+              ])
+              ''
+                How much memory to take back from Android while it's awake. `light` forgets files that weren't used for
+                some time, `moderate` also moves closed apps to swap, and `heavy` ends closed apps and moves unused parts
+                of Android to swap. Ended apps may get no messages until they are opened again.
+              '';
           hibernation = {
             sleep_after = setting minutes ''
               After how many minutes without an app Android sleeps, where 0 is right away. With `never`, it stays awake,

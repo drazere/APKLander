@@ -28,8 +28,10 @@ rustPlatform.buildRustPackage {
 
   postInstall = ''
     install -Dm644 -t $out/lib/systemd/user data/apklander.service
+    # The other services for the whole computer are in the package `setup`. This one runs the program from here.
+    install -Dm644 -t $out/lib/systemd/system data/apklander-shrink@.service
     install -Dm644 -t $out/share/dbus-1/services data/io.github.drazere.APKLander.service
-    substituteInPlace $out/lib/systemd/user/* $out/share/dbus-1/services/* --subst-var-by bindir $out/bin
+    substituteInPlace $out/lib/systemd/{system,user}/* $out/share/dbus-1/services/* --subst-var-by bindir $out/bin
   '';
 
   # The other parts, which the NixOS module uses from here.

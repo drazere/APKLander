@@ -8,6 +8,7 @@ version = "0.1.3"
 dependencies = [
  "async-channel",
  "kbvm",
+ "libc",
  "rustix",
  "serde",
  "toml_edit 0.23.10+spec-1.0.0",
