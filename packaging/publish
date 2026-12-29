@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Signs packages and adds them to the repository that package managers get updates from. Commit and push SITE after it.
+#
+#   packaging/publish arch SITE PACKAGE...
+#
+# SITE is a checkout of https://github.com/drazere/apklander-packages. APKLANDER_KEYS is the folder with the signing key,
+# ~/.local/share/apklander-signing if it isn't set.
+set -euo pipefail
+[ $# -ge 3 ] || { sed -n '2,/^set /s/^# \{0,1\}//p' "$0"; exit 2; }
+kind=$1 site=$(realpath "$2")
+shift 2
+export GNUPGHOME=${APKLANDER_KEYS:-${XDG_DATA_HOME:-$HOME/.local/share}/apklander-signing}
+[ -d "$GNUPGHOME" ] || { echo "there is no signing key in $GNUPGHOME" >&2; exit 1; }
+
+fingerprint() { awk -F: '$1 == "fpr" { print $10; exit }'; }
+key=$(gpg --with-colons --list-secret-keys | fingerprint)
+[ -n "$key" ] || { echo "there is no signing key in $GNUPGHOME" >&2; exit 1; }
+# People trust the key that is published there, so another one would stop their updates.
+[ -e "$site/apklander.asc" ] || gpg --armor --export "$key" >"$site/apklander.asc"
+if [ "$(gpg --with-colons --show-keys "$site/apklander.asc" | fingerprint)" != "$key" ]; then
+  echo "$site/apklander.asc is a different key than the one for signing" >&2
+  exit 1
+fi
+
+# Copies a package. One that is already published has to stay the same, because people may have it in their cache.
+add() {
+  if [ -e "$2/${1##*/}" ] && ! cmp -s "$1" "$2/${1##*/}"; then
+    echo "${1##*/} is already published with other contents, so this one needs a new release number" >&2
+    exit 1
+  fi
+  cp "$1" "$2"
+}
+
+case $kind in
+arch)
+  to=$site/arch/x86_64
+  mkdir -p "$to"
+  added=()
+  for package; do
+    add "$package" "$to"
+    gpg --yes --local-user "$key" --detach-sign "$to/${package##*/}"
+    added+=("${package##*/}")
+  done
+  cd "$to"
+  repo-add --remove --prevent-downgrade apklander.db.tar.gz "${added[@]}"
+  for package in "${added[@]}"; do
+    if ! bsdtar -xOf apklander.db.tar.gz '*/desc' | grep -qxF "$package"; then
+      rm "$package" "$package.sig"
+      echo "$package is older than the published one" >&2
+      exit 1
+    fi
+  done
+  # GitHub Pages doesn't serve links.
+  for list in db files; do
+    rm -f "apklander.$list" "apklander.$list.tar.gz.old"
+    cp "apklander.$list.tar.gz" "apklander.$list"
+  done
+  ;;
+*) echo "unknown kind: $kind" >&2 && exit 2 ;;
+esac
+ls -lh "$to"

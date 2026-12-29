@@ -37,15 +37,22 @@ doesn't support.
 
 ## Installing APKLander
 
-Download the two packages for your system from the
-[latest release](https://github.com/drazere/APKLander/releases/latest): `apklander`, and `apklander-settings` with the
-panel. Then run the command for it in the folder with the downloads. For NixOS, see [below](#nixos).
+There are two packages: `apklander`, and `apklander-settings` with the panel. For NixOS, see [below](#nixos).
 
-**Arch**
+**Arch**. APKLander has a [repository](https://github.com/drazere/apklander-packages) for pacman, so new versions come
+with your other updates. The first three commands make pacman trust its key, and the next one adds it:
 
 ```sh
-sudo pacman -U apklander-*.pkg.tar.zst
+curl -O https://drazere.github.io/apklander-packages/apklander.asc
+sudo pacman-key --add apklander.asc
+sudo pacman-key --lsign-key B6DC29C6D98CEE1205AB1757143355D9F9EA3D96
+printf '\n[apklander]\nServer = https://drazere.github.io/apklander-packages/arch/$arch\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Syu apklander-settings
 ```
+
+For the other systems, download both packages from the
+[latest release](https://github.com/drazere/APKLander/releases/latest), and run the commands in the folder with the
+downloads. These don't update by themselves yet.
 
 **Fedora 45**
 
@@ -76,8 +83,8 @@ have, and adds the translator if there is none.
 To start Android at login, and not with the first app: `systemctl --user enable apklander`. Removing the packages keeps
 your Android apps and their data.
 
-To build the packages yourself, use `packaging/build` on the system they are for. It says what it needs if you run it
-without anything else.
+To build the packages yourself, use `packaging/build` on the system they are for. `packaging/publish` signs them and
+adds them to a repository. Both say what they need if you run them without anything else.
 
 ## Installing apps
 
