@@ -9,7 +9,7 @@
 }:
 rustPlatform.buildRustPackage {
   pname = "apklander";
-  version = "0.1.2";
+  version = "0.1.3";
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [

@@ -1,3 +1,12 @@
+apklander (0.1.3-1) unstable; urgency=medium
+
+  * Add a setting that lets apps play videos in 1440p and 4K.
+  * Wait for the shared storage before opening the first app, because some
+    crashed without it.
+  * Keep the Super key and its shortcuts for the desktop.
+
+ -- drazere <https://github.com/drazere>  Tue, 29 Dec 2026 18:30:00 +0000
+
 apklander (0.1.2-1) unstable; urgency=medium
 
   * Let the desktop control what apps play, also with media keys.

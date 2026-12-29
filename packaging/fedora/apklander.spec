@@ -5,7 +5,7 @@
 %global __provides_exclude_from ^%{_prefix}/lib/apklander/.*$
 
 Name:           apklander
-Version:        0.1.2
+Version:        0.1.3
 Release:        1%{?dist}
 Summary:        Android apps as normal Linux windows
 License:        GPL-3.0-or-later
@@ -116,6 +116,11 @@ fi
 %{_datadir}/mime/packages/io.github.drazere.APKLander.xml
 
 %changelog
+* Tue Dec 29 2026 drazere - 0.1.3-1
+- Add a setting that lets apps play videos in 1440p and 4K
+- Wait for the shared storage before opening the first app, because some crashed without it
+- Keep the Super key and its shortcuts for the desktop
+
 * Tue Dec 29 2026 drazere - 0.1.2-1
 - Let the desktop control what apps play, also with media keys
 - Open apps at the size their window will have
