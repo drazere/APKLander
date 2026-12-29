@@ -150,8 +150,8 @@ in
                 "2160p"
               ])
               ''
-                The highest quality of videos in apps like YouTube. More than `1080p` takes more of the processor. Apps notice
-                a change the next time Android starts.
+                The highest quality of VP9 videos in apps. YouTube's own app stops at 1080p either way. More than `1080p`
+                takes more of the processor. Apps notice a change the next time Android starts.
               '';
           hibernation = {
             sleep_after = setting minutes ''
