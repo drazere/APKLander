@@ -6,7 +6,8 @@ use kbvm::{Keysym, ModifierMask, syms};
 /// Android's `KEYCODE_BACK`.
 pub const BACK: u32 = 4;
 
-/// The Android key code for a Linux one (`KEY_*`).
+/// The Android key code for a Linux one (`KEY_*`). The Super keys have none, because they belong to the desktop. Android
+/// would start the assistant when one is released, and that pauses music.
 pub fn to_android(code: u32) -> Option<u32> {
     const LETTER_ROWS: [(u32, &[u8]); 3] = [(16, b"qwertyuiop"), (30, b"asdfghjkl"), (44, b"zxcvbnm")];
     for (first, letters) in LETTER_ROWS {
@@ -64,8 +65,6 @@ pub fn to_android(code: u32) -> Option<u32> {
         109 => 93,                  // Page Down
         110 => 124,                 // Insert
         111 => 112,                 // Delete
-        125 => 117,                 // Left Super
-        126 => 118,                 // Right Super
         127 => 82,                  // Menu
         158 => BACK,                // Back
         163 => 87,                  // Next track
@@ -78,7 +77,8 @@ pub fn to_android(code: u32) -> Option<u32> {
 /// Whether a Linux key repeats while it is held down.
 pub fn repeats(code: u32) -> bool {
     const LOCKS: [u32; 3] = [58, 69, 70];
-    meta_flag(code) == 0 && !LOCKS.contains(&code)
+    const SUPER: [u32; 2] = [125, 126];
+    meta_flag(code) == 0 && !LOCKS.contains(&code) && !SUPER.contains(&code)
 }
 
 /// The keys that type characters: the first code of each row, and what its keys type without and with Shift.
@@ -145,14 +145,12 @@ pub fn for_symbol(symbol: Keysym) -> Option<u32> {
 /// Android's flags for a held modifier key, for a Linux key code. There is one for the key and one for its side.
 fn meta_flag(code: u32) -> u32 {
     match code {
-        42 => 0x1 | 0x40,           // Left Shift
-        54 => 0x1 | 0x80,           // Right Shift
-        56 => 0x2 | 0x10,           // Left Alt
-        100 => 0x2 | 0x20,          // Right Alt
-        29 => 0x1000 | 0x2000,      // Left Ctrl
-        97 => 0x1000 | 0x4000,      // Right Ctrl
-        125 => 0x1_0000 | 0x2_0000, // Left Super
-        126 => 0x1_0000 | 0x4_0000, // Right Super
+        42 => 0x1 | 0x40,      // Left Shift
+        54 => 0x1 | 0x80,      // Right Shift
+        56 => 0x2 | 0x10,      // Left Alt
+        100 => 0x2 | 0x20,     // Right Alt
+        29 => 0x1000 | 0x2000, // Left Ctrl
+        97 => 0x1000 | 0x4000, // Right Ctrl
         _ => 0,
     }
 }
@@ -164,11 +162,10 @@ pub fn shift(needed: bool) -> u32 {
 
 /// Android's flags while a key is pressed. `modifiers` are those of XKB, which don't say which side was pressed.
 pub fn meta(code: u32, modifiers: u32) -> u32 {
-    const FLAGS: [(ModifierMask, u32); 6] = [
+    const FLAGS: [(ModifierMask, u32); 5] = [
         (ModifierMask::SHIFT, 0x1 | 0x40),
         (ModifierMask::CONTROL, 0x1000 | 0x2000),
         (ModifierMask::ALT, 0x2 | 0x10),
-        (ModifierMask::SUPER, 0x1_0000 | 0x2_0000),
         (ModifierMask::LOCK, 0x10_0000),
         (ModifierMask::NUM_LOCK, 0x20_0000),
     ];
@@ -200,6 +197,7 @@ mod tests {
             assert_eq!(to_android(linux), Some(android), "Linux key {linux}");
         }
         assert_eq!(to_android(0), None);
+        assert_eq!((to_android(125), to_android(126)), (None, None), "Super");
         assert_eq!(to_android(700), None);
     }
 

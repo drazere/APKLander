@@ -25,8 +25,7 @@ use crate::{
 /// Where the rules for accents and the Compose key are, for systems without /usr/share. Set when packaging.
 const LOCALES: Option<&str> = option_env!("APKLANDER_XLOCALEDIR");
 
-const SHORTCUT: ModifierMask =
-    ModifierMask(ModifierMask::CONTROL.0 | ModifierMask::ALT.0 | ModifierMask::SUPER.0);
+const SHORTCUT: ModifierMask = ModifierMask(ModifierMask::CONTROL.0 | ModifierMask::ALT.0);
 
 pub struct Keyboard {
     /// `None` until the desktop has sent its layout. Keys then go by their position.
@@ -114,6 +113,10 @@ impl Keyboard {
     }
 
     fn meaning(&mut self, code: u32) -> Vec<Key> {
+        if self.state.mods.0 & ModifierMask::SUPER.0 != 0 {
+            // A shortcut of the desktop, even if it doesn't use this one.
+            return Vec::new();
+        }
         let Some(layout) = &self.layout else {
             return self.press(code).into_iter().collect();
         };
@@ -350,6 +353,16 @@ mod tests {
         press(&mut keyboard, 26);
         assert_eq!(keyboard.release_all(), code(29, 0));
         assert_eq!(keyboard.key(30, KeyAction::Release), []);
+    }
+
+    #[test]
+    fn super_belongs_to_the_desktop() {
+        let mut keyboard = keyboard();
+        assert_eq!(press(&mut keyboard, 125), []);
+        keyboard.set_modifiers(ModifierMask::SUPER.0, 0, 0, 0);
+        assert_eq!(press(&mut keyboard, 39), []);
+        keyboard.set_modifiers(0, 0, 0, 0);
+        assert_eq!(press(&mut keyboard, 39), code(33, 0));
     }
 
     #[test]
