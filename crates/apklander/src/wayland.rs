@@ -28,6 +28,8 @@ use wayland_client::{
         wl_pointer::{self, WlPointer},
         wl_registry::{self, WlRegistry},
         wl_seat::{self, WlSeat},
+        wl_shm::{Format, WlShm},
+        wl_shm_pool::WlShmPool,
         wl_surface::{self, WlSurface},
         wl_touch::{self, WlTouch},
     },
@@ -66,7 +68,7 @@ use wayland_protocols::{
 };
 
 use crate::{
-    Result,
+    Result, files,
     keyboard::Keyboard,
     wayland::clipboard::Clipboard,
     window::{Backend, Buffer, BufferId, Clip, Event, KeyAction, TouchPhase, WindowId},
@@ -74,6 +76,10 @@ use crate::{
 
 /// Used when the compositor leaves the size to us. Shaped like a phone.
 const DEFAULT_SIZE: (i32, i32) = (450, 800);
+
+/// What a window shows until the app does. Similar to what Android uses.
+const EMPTY_LIGHT: u32 = 0xFFFA_FAFA;
+const EMPTY_DARK: u32 = 0xFF12_1212;
 
 pub struct Wayland {
     connection: Connection,
@@ -92,6 +98,7 @@ struct State {
 
 struct Globals {
     compositor: WlCompositor,
+    shm: WlShm,
     shell: XdgWmBase,
     dmabuf: ZwpLinuxDmabufV1,
     viewporter: WpViewporter,
@@ -110,8 +117,14 @@ struct Window {
     decoration: Option<ZxdgToplevelDecorationV1>,
     /// In the compositor's units. Takes effect with the next `xdg_surface.configure`.
     size: (i32, i32),
+    /// Whether the compositor has decided on the size, or leaves it to us so far.
+    size_known: bool,
     configured: bool,
     scale: f64,
+    scale_known: bool,
+    /// Shown before the first buffer, to find out the size.
+    empty: Option<WlBuffer>,
+    placed: bool,
     buffers: HashMap<BufferId, KnownBuffer>,
     buffer_size: (u32, u32),
     /// The compositor hasn't asked for another frame yet, for example because the window is hidden.
@@ -222,6 +235,7 @@ impl Globals {
         let missing = |what: &'static str| move |_| format!("the desktop doesn't support {what}");
         Ok(Self {
             compositor: globals.bind(qh, 4..=6, ()).map_err(missing("wl_compositor"))?,
+            shm: globals.bind(qh, 1..=1, ()).map_err(missing("wl_shm"))?,
             shell: globals.bind(qh, 1..=6, ()).map_err(missing("xdg-shell"))?,
             dmabuf: globals.bind(qh, 3..=3, ()).map_err(missing("GPU buffer sharing (linux-dmabuf)"))?,
             viewporter: globals.bind(qh, 1..=1, ()).map_err(missing("viewporter"))?,
@@ -298,8 +312,12 @@ impl Backend for Wayland {
                 .map(|manager| manager.get_fractional_scale(&surface, qh, id)),
             decoration,
             size: DEFAULT_SIZE,
+            size_known: false,
             configured: false,
             scale: 1.0,
+            scale_known: false,
+            empty: None,
+            placed: false,
             buffers: HashMap::new(),
             buffer_size: (0, 0),
             waiting: false,
@@ -310,6 +328,30 @@ impl Backend for Wayland {
         };
         window.surface.commit();
         self.state.windows.insert(id, window);
+    }
+
+    fn place(&mut self, id: WindowId, dark: bool) -> bool {
+        let Some(window) = self.state.windows.get_mut(&id) else {
+            return false;
+        };
+        if window.size_known && window.scale_known {
+            return false;
+        }
+        let color = if dark { EMPTY_DARK } else { EMPTY_LIGHT };
+        let pixel = match files::in_memory(&color.to_le_bytes()) {
+            Ok(pixel) => pixel,
+            Err(error) => {
+                eprintln!("apklander: can't show an empty window: {error}");
+                return false;
+            }
+        };
+        let qh = &self.queue.handle();
+        let pool = self.state.globals.shm.create_pool(pixel.as_fd(), 4, qh, ());
+        let buffer = pool.create_buffer(0, 1, 1, 4, Format::Xrgb8888, qh, ());
+        pool.destroy();
+        window.attach(id, &buffer, qh);
+        window.empty = Some(buffer);
+        true
     }
 
     fn set_title(&mut self, id: WindowId, title: &str) {
@@ -388,7 +430,12 @@ impl Window {
             return;
         };
         known.in_use = true;
-        self.surface.attach(Some(&known.buffer), 0, 0);
+        let buffer = known.buffer.clone();
+        self.attach(id, &buffer, qh);
+    }
+
+    fn attach(&mut self, id: WindowId, buffer: &WlBuffer, qh: &QueueHandle<State>) {
+        self.surface.attach(Some(buffer), 0, 0);
         self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         self.viewport.set_destination(self.size.0, self.size.1);
         self.surface.frame(qh, id);
@@ -422,6 +469,9 @@ impl Window {
         for known in self.buffers.into_values() {
             known.buffer.destroy();
         }
+        if let Some(empty) = self.empty {
+            empty.destroy();
+        }
         if let Some(fractional_scale) = self.fractional_scale {
             fractional_scale.destroy();
         }
@@ -440,6 +490,7 @@ impl State {
         let Some(window) = self.windows.get_mut(&id) else {
             return;
         };
+        window.scale_known = true;
         if window.scale != scale {
             window.scale = scale;
             if window.configured {
@@ -565,6 +616,7 @@ impl Dispatch<XdgToplevel, WindowId> for State {
         match event {
             xdg_toplevel::Event::Configure { width, height, .. } => {
                 if let Some(window) = state.windows.get_mut(id) {
+                    window.size_known |= width > 0 && height > 0;
                     // Zero means that the size is up to us, so it stays as it is.
                     window.size = (
                         if width > 0 { width } else { window.size.0 },
@@ -595,7 +647,7 @@ impl Dispatch<XdgSurface, WindowId> for State {
         };
         xdg_surface.ack_configure(serial);
         window.configured = true;
-        if !window.buffers.is_empty() {
+        if window.empty.is_some() || !window.buffers.is_empty() {
             // Stretches the last frame until the app has drawn one in the new size.
             window.viewport.set_destination(window.size.0, window.size.1);
             window.surface.commit();
@@ -653,6 +705,11 @@ impl Dispatch<WlCallback, WindowId> for State {
             return;
         };
         window.waiting = false;
+        if !window.placed {
+            // The compositor has drawn it, so it knows where and how large.
+            window.placed = true;
+            state.events.push(Event::Placed { window: *id });
+        }
         if let Some(next) = window.next.take() {
             window.present(*id, next, qh);
         }
@@ -890,6 +947,10 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
 }
 
 delegate_noop!(State: WlCompositor);
+delegate_noop!(State: ignore WlShm);
+delegate_noop!(State: WlShmPool);
+// Only for the empty one. The others have to know which one was released.
+delegate_noop!(State: ignore WlBuffer);
 delegate_noop!(State: WpViewporter);
 delegate_noop!(State: WpViewport);
 delegate_noop!(State: WpFractionalScaleManagerV1);

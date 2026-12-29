@@ -48,7 +48,7 @@ const ON: Value = Value::Switch(true);
 
 pub const SETTINGS: &[Setting] = &[
     Setting {
-        key: "appearance.dark_mode",
+        key: DARK_MODE,
         kind: Kind::Choice(&["desktop", "on", "off"]),
         default: Value::Text(Cow::Borrowed("desktop")),
         help: "Dark apps, or the same as the desktop",
@@ -150,6 +150,7 @@ pub const SLEEP_ON_BATTERY: &str = "hibernation.sleep_on_battery";
 pub const HIBERNATE_AFTER: &str = "hibernation.after";
 pub const STOP_AFTER: &str = "hibernation.stop_after";
 pub const CLIPBOARD: &str = "sharing.clipboard";
+pub const DARK_MODE: &str = "appearance.dark_mode";
 pub const NOTIFICATIONS: &str = "sharing.notifications";
 pub const RIGHT_CLICK: &str = "input.right_click";
 pub const SYSTEM_APPS: &str = "appearance.system_apps";

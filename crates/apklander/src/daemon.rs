@@ -18,8 +18,8 @@ use crate::{
     android::{self, Found, NOT_DOWNLOADED, Outcome},
     bridge::Bridge,
     config::{
-        self, CLIPBOARD, CORES, Config, FIXED, HIBERNATE_AFTER, NOTIFICATIONS, RIGHT_CLICK, SETTINGS,
-        SLEEP_AFTER, SLEEP_ON_BATTERY, STOP_AFTER, SYSTEM_APPS, Value,
+        self, CLIPBOARD, CORES, Config, DARK_MODE, FIXED, HIBERNATE_AFTER, NOTIFICATIONS, RIGHT_CLICK,
+        SETTINGS, SLEEP_AFTER, SLEEP_ON_BATTERY, STOP_AFTER, SYSTEM_APPS, Value,
     },
     dbus::{self, AppInfo, Command, Commands, DescribedFile, Reply, Rest, Work},
     desktop, files,
@@ -47,6 +47,9 @@ const MOUSE_FINGER: u32 = 1000;
 
 /// Resizing makes an app lay itself out again, so it isn't done more often than this.
 const RESIZE_INTERVAL: Duration = Duration::from_millis(80);
+
+/// How long the desktop may take to decide on a window's size. It never does for a window that opens hidden.
+const PLACE_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// How often to make sure that Android isn't frozen while an app is opening.
 const UNFREEZE_INTERVAL: Duration = Duration::from_millis(250);
@@ -104,6 +107,8 @@ struct Daemon {
     woken_for_work: Option<Instant>,
     apps: HashMap<WindowId, App>,
     next_window: WindowId,
+    /// The window that had the keyboard last.
+    focused: Option<WindowId>,
     /// What both clipboards have in common, as a hash, so that passwords don't stay in memory. `None` if that's unknown.
     clipboard: Option<u64>,
     hasher: RandomState,
@@ -171,8 +176,9 @@ struct App {
     reply: Option<Reply<()>>,
     /// From the desktop, to give the window the focus once it's visible.
     token: Option<String>,
-    /// The app has drawn something, so the window is visible.
+    /// The app has drawn something.
     shown: bool,
+    placement: Placement,
     /// What the window needs, and what Android was last told.
     size: Option<DisplaySize>,
     sent_size: Option<DisplaySize>,
@@ -181,6 +187,15 @@ struct App {
     mouse_down: bool,
     /// Set while the right button is down, to whether Android was told that it's a mouse button.
     right_click: Option<bool>,
+}
+
+/// An app only opens once its window has the right size. Many have to start their screen again when that changes, and
+/// some even crash.
+enum Placement {
+    Unknown,
+    /// The desktop was asked at this time.
+    Asked(Instant),
+    Done,
 }
 
 /// Runs until the desktop goes away. Android can stop and start again in the meantime.
@@ -224,6 +239,7 @@ pub fn run() -> Result<()> {
         woken_for_work: None,
         apps: HashMap::new(),
         next_window: 1,
+        focused: None,
         clipboard: None,
         hasher: RandomState::new(),
         unfrozen_at: Instant::now(),
@@ -675,13 +691,17 @@ impl Daemon {
         }
     }
 
+    /// Whether apps are dark. Unknown until the desktop has answered.
+    fn is_dark(&self) -> Option<bool> {
+        match self.config.get(DARK_MODE).map(|value| value.to_string()).unwrap_or_default().as_str() {
+            "desktop" => self.desktop_is_dark,
+            other => Some(other == "on"),
+        }
+    }
+
     /// What Android's settings should be.
     fn wanted_settings(&self) -> Vec<(&'static str, String)> {
         let text = |key| self.config.get(key).map(|value| value.to_string()).unwrap_or_default();
-        let dark = match text("appearance.dark_mode").as_str() {
-            "desktop" => self.desktop_is_dark,
-            other => Some(other == "on"),
-        };
         let time_zone = match text("appearance.timezone") {
             zone if zone == "host" => desktop::time_zone(),
             zone => zone,
@@ -693,7 +713,7 @@ impl Daemon {
         };
         let offline = if self.config.is_on("network.internet") { without("internet") } else { "*".into() };
         // Nothing is sent until the desktop has answered.
-        let dark = dark.map(|dark| ("dark_mode", dark.to_string()));
+        let dark = self.is_dark().map(|dark| ("dark_mode", dark.to_string()));
         let others = [
             ("text_size", text("appearance.text_size")),
             ("timezone", time_zone),
@@ -1083,6 +1103,7 @@ impl Daemon {
             reply,
             token,
             shown: false,
+            placement: Placement::Unknown,
             size: None,
             sent_size: None,
             resized_at: Instant::now(),
@@ -1114,6 +1135,7 @@ impl Daemon {
 
     /// Tells Android about new window sizes. Returns when to call this again.
     fn send_sizes(&mut self) -> Option<Duration> {
+        let is_dark = self.is_dark().unwrap_or(false);
         let Android::Running(bridge) = &self.android else {
             return None;
         };
@@ -1123,6 +1145,24 @@ impl Daemon {
                 continue;
             };
             if app.sent_size.is_none() {
+                if matches!(app.placement, Placement::Unknown) {
+                    app.placement = if self.backend.place(window, is_dark) {
+                        // The window is visible now.
+                        if let Some(token) = app.token.take() {
+                            self.backend.activate(window, Some(&token));
+                        }
+                        Placement::Asked(Instant::now())
+                    } else {
+                        Placement::Done
+                    };
+                }
+                if let Placement::Asked(at) = app.placement {
+                    let wait = PLACE_TIMEOUT.saturating_sub(at.elapsed());
+                    if !wait.is_zero() {
+                        next = Some(next.map_or(wait, |next| next.min(wait)));
+                        continue;
+                    }
+                }
                 send(bridge, &ToBridge::Open { window, size, clicked: app.clicked, package: &app.package });
             } else {
                 let wait = RESIZE_INTERVAL.saturating_sub(app.resized_at.elapsed());
@@ -1159,9 +1199,13 @@ impl Daemon {
             FromBridge::Show { window, buffer } => {
                 self.backend.show(window, buffer);
                 if let Some(app) = self.apps.get_mut(&window) {
-                    app.shown = true;
                     if let Some(token) = app.token.take() {
                         self.backend.activate(window, Some(&token));
+                    }
+                    let is_first = !std::mem::replace(&mut app.shown, true);
+                    if is_first && self.focused == Some(window) {
+                        // Android didn't know the window yet when it got the focus.
+                        self.send(&ToBridge::Focus { window });
                     }
                 }
             }
@@ -1281,13 +1325,21 @@ impl Daemon {
                     app.size = Some(DisplaySize { width: width.max(1), height: height.max(1), dpi });
                 }
             }
+            Event::Placed { window } => {
+                if let Some(app) = self.apps.get_mut(&window) {
+                    app.placement = Placement::Done;
+                }
+            }
             Event::CloseRequested { window } => {
                 self.reply(window, Err("the window was closed".into()));
                 self.close(window);
                 self.send(&ToBridge::Close { window })
             }
             Event::BufferReleased { window, buffer } => self.send(&ToBridge::Release { window, buffer }),
-            Event::Focused { window } => self.send(&ToBridge::Focus { window }),
+            Event::Focused { window } => {
+                self.focused = Some(window);
+                self.send(&ToBridge::Focus { window })
+            }
             Event::Key { window, key: Key::Code { code, meta }, action } => {
                 self.send(&ToBridge::Key { window, action, keycode: code, meta })
             }

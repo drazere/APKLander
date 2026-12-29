@@ -40,6 +40,10 @@ pub enum Event {
         height: u32,
         scale: f64,
     },
+    /// The desktop has decided on the size of a window from `place`.
+    Placed {
+        window: WindowId,
+    },
     CloseRequested {
         window: WindowId,
     },
@@ -131,6 +135,10 @@ pub trait Backend {
 
     /// Opens a window. It appears once it has been resized and shown a buffer.
     fn open(&mut self, window: WindowId, title: &str, app_id: &str);
+
+    /// Shows the window empty, because many desktops only decide then how large it is. `Placed` follows, unless the
+    /// window is hidden. Does nothing and returns false if the size is known without that.
+    fn place(&mut self, window: WindowId, dark: bool) -> bool;
 
     fn set_title(&mut self, window: WindowId, title: &str);
 
