@@ -47,8 +47,7 @@ layout and media keys. Apps made only for ARM phones run too, through a translat
 - Apps that insist on a certified phone, such as many banking apps, won't work
 - YouTube's own app stops at 1080p, because it uses another decoder
 
-**Status:** early development, and actively worked on. This page describes the newest code. Version 0.1.3 doesn't have the
-**Memory** and **Turn off apps** pages yet.
+**Status:** early development, and actively worked on.
 
 ## Install
 

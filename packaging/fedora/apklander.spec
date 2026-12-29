@@ -5,7 +5,7 @@
 %global __provides_exclude_from ^%{_prefix}/lib/apklander/.*$
 
 Name:           apklander
-Version:        0.1.3
+Version:        0.1.4
 Release:        1%{?dist}
 Summary:        Android apps as normal Linux windows
 License:        GPL-3.0-or-later
@@ -116,6 +116,11 @@ fi
 %{_datadir}/mime/packages/io.github.drazere.APKLander.xml
 
 %changelog
+* Tue Dec 29 2026 drazere - 0.1.4-1
+- Show how much memory each app uses, and end apps
+- Take back memory that Android doesn't use, in three levels
+- Let people turn off apps that came with Android
+
 * Tue Dec 29 2026 drazere - 0.1.3-1
 - Add a setting that lets apps play videos in 1440p and 4K
 - Wait for the shared storage before opening the first app, because some crashed without it

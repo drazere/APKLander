@@ -58,8 +58,6 @@ opening an app ends all of them:
 
 ## Memory
 
-This and turning apps off are newer than version 0.1.3.
-
 `apklander memory` lists the running apps with what each of them uses. `apklander kill org.videolan.vlc` ends one, and
 `apklander kill --unused` all that have no window and play nothing, except for Android's own. An app you have ended may
 get no messages until you open it again.
