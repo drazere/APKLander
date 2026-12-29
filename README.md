@@ -2,8 +2,8 @@
 
 Run Android apps as ordinary windows on a Wayland desktop, with no Android home screen.
 
-**Status:** early development. There is a module for NixOS, and recipes for packages on Arch, Debian, Ubuntu and
-Fedora.
+**Status:** early development. There are [packages](#installing-apklander) for Arch, Debian, Ubuntu and Fedora, and a
+module for [NixOS](#nixos).
 
 What works, on Wayland desktops with Waydroid 1.6:
 
@@ -32,7 +32,52 @@ What works, on Wayland desktops with Waydroid 1.6:
 - A settings panel for all of that, which can also stop, reset and uninstall apps
 - Android starts at login, or when it's first needed
 
-What doesn't yet: title bars on GNOME.
+What doesn't yet: title bars on GNOME, X11 desktops, and graphics cards that run with NVIDIA's own driver, which Waydroid
+doesn't support.
+
+## Installing APKLander
+
+Download the two packages for your system from the
+[latest release](https://github.com/drazere/APKLander/releases/latest): `apklander`, and `apklander-settings` with the
+panel. Then run the command for it in the folder with the downloads. For NixOS, see [below](#nixos).
+
+**Arch**
+
+```sh
+sudo pacman -U apklander-*.pkg.tar.zst
+```
+
+**Fedora 45**
+
+```sh
+sudo dnf install ./apklander-*.rpm
+```
+
+**Debian 13**. Waydroid is in Debian's [backports](https://backports.debian.org/Instructions/), so add those first:
+
+```sh
+echo 'deb http://deb.debian.org/debian trixie-backports main' | sudo tee /etc/apt/sources.list.d/backports.list
+sudo apt update
+sudo apt install ./apklander_*.deb ./apklander-settings_*.deb
+```
+
+**Ubuntu 26.04 and 26.10**. On 26.04, first add
+[Waydroid's own repository](https://docs.waydro.id/usage/install-on-desktops). Then:
+
+```sh
+sudo apt install ./apklander_*.deb ./apklander-settings_*.deb
+```
+
+After that, open **APKLander** from the menu and press **Download Android…**, or run `apklander download`. That's needed
+once, and downloads about 1 GB. It includes the translator for ARM apps, which belongs to Google and isn't free
+software. Fedora asks for an administrator's password first. If you already use Waydroid, APKLander uses the Android you
+have, and adds the translator if there is none.
+
+To start Android at login, and not with the first app: `systemctl --user enable apklander`. Removing the packages keeps
+your Android apps and their data.
+
+To build the packages yourself, use `packaging/build` on the system they are for. It says what it needs if you run it
+without anything else.
 
 ## Installing apps
 
@@ -75,28 +120,6 @@ Good to know:
 - Apps that insist on a certified phone, such as many banking apps, won't work. That probably goes for all three.
 - To update Aurora Store or microG, press **Update** in the panel or run `apklander add` again. Google Play updates
   itself.
-
-## Arch, Debian, Ubuntu and Fedora
-
-There are no finished packages to download yet, but the recipes in `packaging` build them. `packaging/build` does that
-on the distribution it runs on, and says what it needs if you run it without anything else. There are two packages:
-`apklander`, and `apklander-settings` with the panel.
-
-After installing them, open **APKLander** from the menu and press **Download Android…**, or run `apklander download`.
-That's needed once, and downloads about 1 GB. It includes the translator for ARM apps, which belongs to Google and isn't
-free software. If you already use Waydroid, APKLander uses the Android you have, and adds the translator if there is
-none.
-
-| Distribution | Good to know |
-|---|---|
-| Arch | Waydroid is in the official repositories |
-| Debian 13 | Waydroid is in [backports](https://backports.debian.org/Instructions/) |
-| Ubuntu 26.10 | Waydroid is in `universe` |
-| Ubuntu 26.04 | Waydroid needs [its own repository](https://docs.waydro.id/usage/install-on-desktops) |
-| Fedora 45 | Waydroid is in the official repositories. It asks for an administrator's password before downloading Android |
-
-To start Android at login, and not with the first app: `systemctl --user enable apklander`. Removing the packages keeps
-your Android apps and their data.
 
 ## NixOS
 
