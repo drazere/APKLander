@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Puts APKLander's part for Android into Waydroid, or removes it. Needs root.
+# Puts Android and APKLander's part for it into Waydroid, or removes that part. Needs root.
 #
+#   apklander-setup download vanilla|gapps   Download Android, or the version of it with Google Play
 #   apklander-setup install [--bridge DIR] [--arm-translator DIR|download|auto]
 #   apklander-setup update         Like "install", if that was done before, and with the same ARM translator
 #   apklander-setup remove
@@ -12,6 +13,9 @@
 #     /var/lib/waydroid/apklander-files
 #   - with an ARM translator, the lines about ARM in /var/lib/waydroid/waydroid.cfg. Waydroid then has to apply
 #     them, which "waydroid upgrade --offline" does. That stops Android if it's running
+#
+# "download" does what "waydroid init" does, but it goes on where an earlier try has stopped, and with the fastest of
+# several servers. It ends with 3 if it can't reach any of them.
 #
 # Android sees new files the next time it starts. Packages run "update" each time before Waydroid's service starts.
 # "install" without --arm-translator removes a translator that this script has installed before.
@@ -26,6 +30,14 @@ waydroid=/var/lib/waydroid
 overlay=$waydroid/overlay
 list=$waydroid/apklander-files
 config=$waydroid/waydroid.cfg
+
+channels=https://ota.waydro.id
+downloads=$waydroid/apklander-download
+# The daemon reads this: how many bytes are done and how many there are, and the file that the next ones go to.
+progress=/run/apklander/download
+# Waydroid's files are on SourceForge, which chooses a server by itself. Sometimes that's a slow one, so these are others
+# in India, Hong Kong, Germany, the USA and Brazil.
+mirrors='excellmedia zenlayer deac-fra cytranet sinalbr'
 
 translator_commit=68734c52556d3d7a6db34c603dd9276915c29f2f
 translator_sha256=a142d1586c9eafb5edf62277110f2128bc03066179a6783bcaa33ee322e1cbd0
@@ -166,6 +178,155 @@ set_arm_properties() { # $1: the lines for the [properties] section, or nothing
   waydroid upgrade --offline
 }
 
+size_of() { # $1: file
+  stat -c %s "$1" 2>/dev/null || echo 0
+}
+
+# Downloads a file, or what is missing of it. First, every server gets a few seconds, and what it sends in them is kept.
+# Then the fastest one goes on, until it's less than half as fast as the second one was. Many are faster at the beginning.
+# Those that failed get another chance after a while, because it may have been the connection to the internet.
+declare -A speeds=()
+again='' pause=20
+fetch() { # $1: address, $2: size, $3: file
+  local address=$1 names=(default) name server best next have result limit arrived failures=0
+  if [[ $1 =~ ^https://sourceforge[.]net/projects/([^/]+)/files/(.+)/download$ ]]; then
+    address=https://downloads.sourceforge.net/project/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}
+    # shellcheck disable=SC2206 # These are several words.
+    names+=($mirrors)
+  fi
+  while have=$(size_of "$3") && [ "$have" -lt "$2" ]; do
+    if [ -n "$again" ] && [ $SECONDS -ge "$again" ]; then
+      for name in "${names[@]}"; do
+        [ "${speeds[$name]:-}" != 0 ] || unset "speeds[$name]"
+      done
+      again=''
+    fi
+    server='' best=0 next=0
+    for name in "${names[@]}"; do
+      if [ -z "${speeds[$name]:-}" ]; then
+        server=$name best=
+        break
+      elif [ "${speeds[$name]}" -gt "$best" ]; then
+        server=$name next=$best best=${speeds[$name]}
+      elif [ "${speeds[$name]}" -gt "$next" ]; then
+        next=${speeds[$name]}
+      fi
+    done
+    if [ -z "$server" ]; then
+      # None of them works, so it's probably the connection to the internet.
+      if [ $((failures += 1)) -gt 60 ]; then
+        echo "apklander-setup: can't reach the servers. The next try goes on after $((have / 1000000)) MB" >&2
+        exit 3
+      fi
+      sleep 5
+      speeds=() again='' pause=20
+      continue
+    fi
+    if [ -z "$best" ]; then
+      limit=(--max-time 6)
+    else
+      limit=(--speed-time 15 --speed-limit $((next > 2000 ? next / 2 : 1000)))
+      [ -z "$again" ] || limit+=(--max-time $((again - SECONDS)))
+    fi
+    name=$address
+    [ "$server" = default ] || name+="?use_mirror=$server"
+    arrived=$(curl -sL --fail --connect-timeout 5 "${limit[@]}" -C - -o "$3" \
+      -w '%{size_download} %{time_starttransfer} %{time_total}' "$name") && result=0 || result=$?
+    [ $result != 23 ] || fail "can't write to $3"
+    speeds[$server]=$(awk '{ print ($3 > $2 ? int($1 / ($3 - $2)) : 0) }' <<<"$arrived")
+    # It has become too slow, so the next one gets its turn.
+    if [ -n "$best" ] && [ $result = 28 ] && { [ -z "$again" ] || [ $SECONDS -lt "$again" ]; }; then
+      speeds[$server]=$((next / 4))
+    fi
+    if [ "$(size_of "$3")" -gt "$have" ]; then failures=0; fi
+    # Some networks answer with a page of their own.
+    if [ "$(size_of "$3")" -gt "$2" ] || { [ "$have" = 0 ] && [ -s "$3" ] && [ "$(head -c 2 "$3")" != PK ]; }; then
+      rm "$3"
+      speeds[$server]=0
+    fi
+    if [ "${speeds[$server]}" = 0 ] && [ -z "$again" ]; then
+      again=$((SECONDS + pause))
+      [ $pause -gt 600 ] || pause=$((pause * 2))
+    fi
+    echo "$server: $(($(size_of "$3") / 1000000)) of $(($2 / 1000000)) MB, $((speeds[$server] / 1000)) kB/s, curl: $result" >&2
+  done
+}
+
+config_value() { # $1: name
+  awk -v name="$1" '$1 == name { print $3; exit }' "$config" 2>/dev/null || true
+}
+
+download_android() { # $1: VANILLA or GAPPS
+  local kind channel entry file total=0 finished=0 kinds=() folder
+  local -A ota date sum size url
+  exec 9>/run/lock/apklander-download
+  flock -n 9 || fail "Android is already being downloaded"
+  ! grep -qs '^populated 1$' /sys/fs/cgroup/lxc.payload.waydroid/cgroup.events ||
+    fail "Android is running. Stop it with: apklander stop"
+  # Waydroid prefers images that the distribution or the user has put there.
+  for folder in /etc/waydroid-extra/images /usr/share/waydroid-extra/images; do
+    if [ -e $folder/system.img ] && [ -e $folder/vendor.img ]; then
+      waydroid init -f
+      return
+    fi
+  done
+
+  # The large one comes last, because the first one is unpacked before it.
+  for kind in vendor system; do
+    case $kind in
+    vendor) ota[$kind]=$channels/vendor/waydroid_x86_64/MAINLINE.json ;;
+    system) ota[$kind]=$channels/system/lineage/waydroid_x86_64/$1.json ;;
+    esac
+    channel=$(curl -fsSL --connect-timeout 10 --max-time 60 --retry 5 "${ota[$kind]}") || exit 3
+    # The newest version is the first one.
+    entry=$(tr -d '\n' <<<"$channel" | sed -n 's/^[^[]*\[[^{]*{\([^}]*\)}.*/\1/p')
+    value() { sed -n "s/.*\"$1\": *\"\{0,1\}\([^\",]*[^\", ]\).*/\1/p" <<<"$entry"; }
+    date[$kind]=$(value datetime) sum[$kind]=$(value id) size[$kind]=$(value size) url[$kind]=$(value url)
+    [[ ${date[$kind]} =~ ^[0-9]+$ && ${sum[$kind]} =~ ^[0-9a-f]{64}$ && ${size[$kind]} =~ ^[0-9]+$ && ${url[$kind]} =~ ^https:// ]] ||
+      fail "${ota[$kind]} isn't as expected"
+    if [ ! -e "$waydroid/images/$kind.img" ] || [ "$(config_value ${kind}_ota)" != "${ota[$kind]}" ] ||
+      [ "$(config_value ${kind}_datetime)" != "${date[$kind]}" ]; then
+      kinds+=("$kind")
+      ((total += size[$kind]))
+    fi
+  done
+
+  mkdir -p "$downloads" "$waydroid/images" "${progress%/*}"
+  # Parts of other versions.
+  for file in "$downloads"/*; do
+    case $file in */"${sum[vendor]}" | */"${sum[system]}") ;; *) rm -f "$file" ;; esac
+  done
+  for kind in "${kinds[@]}"; do
+    file=$downloads/${sum[$kind]}
+    printf '%s %s\n%s\n' $finished $total "$file" >"$progress.new"
+    mv "$progress.new" "$progress"
+    fetch "${url[$kind]}" "${size[$kind]}" "$file"
+    if ! sha256sum --check --quiet <<<"${sum[$kind]}  $file"; then
+      # One of the servers may have a bad copy, so this time only the one that SourceForge chooses is used.
+      echo "the downloaded file is damaged, trying it once more" >&2
+      rm "$file"
+      mirrors='' speeds=()
+      fetch "${url[$kind]}" "${size[$kind]}" "$file"
+      sha256sum --check --quiet <<<"${sum[$kind]}  $file" || { rm "$file" && fail "the downloaded file is damaged"; }
+    fi
+    ((finished += size[$kind]))
+    printf '%s %s\n\n' $finished $total >"$progress.new"
+    mv "$progress.new" "$progress"
+    unzip -qo "$file" "$kind.img" -d "$waydroid/images"
+    [ -e "$config" ] || echo '[waydroid]' >"$config"
+    awk -v kind="$kind" -v ota="${ota[$kind]}" -v date="${date[$kind]}" '
+      $1 == kind "_ota" || $1 == kind "_datetime" { next }
+      { print }
+      $0 == "[waydroid]" { print kind "_ota = " ota; print kind "_datetime = " date }' "$config" >"$config.new"
+    mv "$config.new" "$config"
+    rm "$file"
+  done
+  # Waydroid sees that it has the newest images already, and only does the rest.
+  waydroid init -f -c $channels/system -v $channels/vendor -s "$1"
+  [ -e "$waydroid/waydroid_base.prop" ] || fail "Waydroid couldn't set Android up"
+  rm -r "$downloads"
+}
+
 need_waydroid() {
   if [ ! -e "$config" ] || [ ! -e "$waydroid/waydroid_base.prop" ]; then
     [ "$command" = update ] ||
@@ -215,12 +376,18 @@ hibernate() {
 
 command=${1:-}
 case $command in
-install | update | remove | cores | hibernate) shift ;;
+download | install | update | remove | cores | hibernate) shift ;;
 -h | --help) usage 0 ;;
 *) usage 2 ;;
 esac
 [ "$(id -u)" = 0 ] || fail "this needs root"
 
+if [ "$command" = download ]; then
+  case ${1:-} in vanilla | gapps) ;; *) usage 2 ;; esac
+  trap 'rm -f "$progress"' EXIT
+  download_android "${1^^}"
+  exit
+fi
 if [ "$command" = cores ]; then
   limit_cores "${1:-}"
   exit
@@ -246,6 +413,7 @@ if [ "$command" = remove ]; then
   loginctl list-users --no-legend 2>/dev/null | while read -r user _; do
     systemctl --user --machine="$user@.host" stop apklander.service 2>/dev/null || true
   done || true
+  rm -rf "$downloads"
 fi
 need_waydroid
 had_translator=

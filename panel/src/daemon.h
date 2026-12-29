@@ -46,6 +46,9 @@ class Daemon : public QObject
     Q_PROPERTY(QString googleId READ googleId NOTIFY googleIdChanged)
     /// How much of the downloads for them has arrived, from 0 to 1. "android" is Android itself.
     Q_PROPERTY(QVariantMap progress READ progress NOTIFY progressChanged)
+    /// How much of Android has arrived, how fast that goes and how long it still takes, for people. Empty if nobody
+    /// knows, or if it has all arrived.
+    Q_PROPERTY(QString downloadDetails READ downloadDetails NOTIFY progressChanged)
 
 public:
     static const QString NAME;
@@ -69,6 +72,7 @@ public:
     QVariantMap extras() const { return m_extras; }
     QString googleId() const { return m_googleId; }
     QVariantMap progress() const { return m_progress; }
+    QString downloadDetails() const { return m_downloadDetails; }
 
     using Handler = std::function<void(const QDBusMessage &)>;
     using ErrorHandler = std::function<void(const QString &)>;
@@ -120,6 +124,7 @@ private Q_SLOTS:
     void loadStatus();
     void loadExtras();
     void setProgress(const QString &name, uint percent);
+    void setDownload(qulonglong done, qulonglong total, qulonglong perSecond);
 
 private:
     void call(const QString &method, const QVariantList &arguments, const Handler &onReply = {});
@@ -135,6 +140,7 @@ private:
     QVariantMap m_extras;
     QString m_googleId;
     QVariantMap m_progress;
+    QString m_downloadDetails;
     QVariantMap m_usage;
     /// Computing time that Android had used at the last measurement, in microseconds, and when that was.
     qulonglong m_cpuUsed = 0;

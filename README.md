@@ -76,7 +76,8 @@ sudo apt install ./apklander_*.deb ./apklander-settings_*.deb
 ```
 
 After that, open **APKLander** from the menu and press **Download Android…**, or run `apklander download`. That's needed
-once, and downloads about 1 GB. It includes the translator for ARM apps, which belongs to Google and isn't free
+once, and downloads 1 GB, or 1.4 GB with Google Play. It tries several servers and uses the fastest. If the connection
+breaks off, it goes on where it stopped. It includes the translator for ARM apps, which belongs to Google and isn't free
 software. Fedora asks for an administrator's password first. If you already use Waydroid, APKLander uses the Android you
 have, and adds the translator if there is none.
 

@@ -25,7 +25,7 @@ use crate::{
     launcher::App,
     notifications::Reaction,
     protocol::{AppAction, AppFile, Extra, Installed},
-    waydroid,
+    waydroid::{self, Download},
 };
 
 pub const NAME: &str = "io.github.drazere.APKLander";
@@ -78,8 +78,12 @@ pub enum Command {
     },
     /// Android was downloaded by something else.
     Downloaded,
-    /// How much of Android, or of another version of it, has arrived, in percent.
-    ReplaceProgress(u32),
+    /// How much of Android, or of another version of it, has arrived. It isn't "ours" if an earlier daemon or the
+    /// computer itself has started the download.
+    Progress {
+        download: Download,
+        is_ours: bool,
+    },
     /// Android was replaced or downloaded, or not.
     Replaced(std::result::Result<(), String>),
     StartAndroid,
@@ -171,6 +175,10 @@ impl Commands {
 
     pub fn install_progress(&self, name: &str, percent: u32) {
         self.signal("InstallProgress", &(name, percent));
+    }
+
+    pub fn download_progress(&self, download: Download) {
+        self.signal("DownloadProgress", &(download.done, download.total, download.per_second));
     }
 
     fn signal(&self, name: &str, body: &(impl serde::Serialize + zvariant::DynamicType)) {
@@ -267,7 +275,8 @@ impl Service {
     }
 
     /// Downloads Android if it's "missing", sets it up and starts it. "google" chooses the version with Google's own Play
-    /// Store and services. `InstallProgress` tells how that goes, with the name "android".
+    /// Store and services. `InstallProgress` tells how that goes, with the name "android", and so does
+    /// `DownloadProgress`.
     async fn download(&self, google: bool) -> fdo::Result<()> {
         self.ask(|reply| Command::Download { google, reply }).await
     }
@@ -398,6 +407,16 @@ impl Service {
     /// "android" for the first download of Android itself.
     #[zbus(signal)]
     async fn install_progress(emitter: &SignalEmitter<'_>, name: &str, percent: u32) -> zbus::Result<()>;
+
+    /// How many bytes of Android have arrived, of how many, and how many arrive per second. This is for the first
+    /// download and for replacing Android.
+    #[zbus(signal)]
+    async fn download_progress(
+        emitter: &SignalEmitter<'_>,
+        done: u64,
+        total: u64,
+        per_second: u64,
+    ) -> zbus::Result<()>;
 }
 
 fn to_dbus(value: Value) -> zvariant::Value<'static> {
@@ -452,31 +471,68 @@ pub fn install(path: &str) -> Result<(String, String)> {
 
 /// Asks the daemon to download and install one of the extras, or to remove it.
 pub fn change_extra(name: &str, add: bool) -> Result<()> {
-    ask(if add { "Add" } else { "Remove" }, &name).map(drop)
+    let method = if add { "Add" } else { "Remove" };
+    // Both replace Android with another version.
+    if name == Extra::GooglePlay.name() {
+        return with_progress(|| ask(method, &name).map(drop));
+    }
+    ask(method, &name).map(drop)
 }
 
-/// Asks the daemon to download Android, and prints how much of it has arrived.
 pub fn download(google: bool) -> Result<()> {
+    println!("Downloading Android…");
+    with_progress(|| ask("Download", &google).map(drop))
+}
+
+/// Waits for something that downloads Android, and prints how much of it has arrived.
+fn with_progress(wait: impl FnOnce() -> Result<()>) -> Result<()> {
     let messages = blocking::Connection::session()?;
     let rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .path(PATH)?
         .interface(NAME)?
-        .member("InstallProgress")?
+        .member("DownloadProgress")?
         .build();
     let progress = blocking::MessageIterator::for_match_rule(rule, &messages, None)?;
-    println!("Downloading Android, about 1 GB…");
     std::thread::spawn(move || {
         for message in progress.flatten() {
-            if let Ok(("android", percent)) = message.body().deserialize::<(&str, u32)>() {
-                print!("\r{percent} % ");
+            if let Ok((done, total, per_second)) = message.body().deserialize() {
+                // This also clears what is left of a longer line.
+                print!("\r{}\x1b[K", describe_download(Download { done, total, per_second }));
                 let _ = std::io::stdout().flush();
             }
         }
     });
-    let result = ask("Download", &google).map(drop);
+    let result = wait();
     println!();
     result
+}
+
+/// Says how a download goes. The panel does the same in `Daemon::downloadDetails`.
+fn describe_download(download: Download) -> String {
+    let Download { done, total, per_second } = download;
+    if done >= total {
+        return "Android is being set up…".into();
+    }
+    let size = |bytes: u64| match bytes {
+        1_000_000_000.. => format!("{:.1} GB", bytes as f64 / 1e9),
+        1_000_000.. => format!("{} MB", bytes / 1_000_000),
+        _ => format!("{} kB", bytes / 1000),
+    };
+    let arrived = format!("{} of {}", size(done), size(total));
+    if per_second == 0 {
+        return format!("{arrived}, waiting for the server");
+    }
+    let speed = match per_second {
+        1_000_000.. => format!("{:.1} MB/s", per_second as f64 / 1e6),
+        _ => format!("{} kB/s", per_second / 1000),
+    };
+    let left = match ((total - done) / per_second).div_ceil(60) {
+        0 | 1 => "about a minute left".into(),
+        minutes @ ..=90 => format!("about {minutes} minutes left"),
+        minutes => format!("about {} hours left", minutes.div_ceil(60)),
+    };
+    format!("{arrived}, {speed}, {left}")
 }
 
 /// Prints the number that people have to register with Google.
@@ -552,4 +608,20 @@ pub fn notify(icon: &str, title: &str, text: &str, duration: Option<Duration>) {
     let _ = blocking::Connection::session().and_then(|session| {
         session.call_method(Some(name), "/org/freedesktop/Notifications", Some(name), "Notify", &message)
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn describes_downloads() {
+        let text = |done, total, per_second| describe_download(Download { done, total, per_second });
+        let total = 1_381_000_000;
+        assert_eq!(text(200_000_000, total, 640_000), "200 MB of 1.4 GB, 640 kB/s, about 31 minutes left");
+        assert_eq!(text(1_100_000_000, total, 5_200_000), "1.1 GB of 1.4 GB, 5.2 MB/s, about a minute left");
+        assert_eq!(text(0, total, 100_000), "0 kB of 1.4 GB, 100 kB/s, about 4 hours left");
+        assert_eq!(text(500_000, total, 0), "500 kB of 1.4 GB, waiting for the server");
+        assert_eq!(text(total, total, 0), "Android is being set up…");
+    }
 }

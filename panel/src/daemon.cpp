@@ -46,6 +46,7 @@ Daemon::Daemon(QObject *parent)
     bus.connect(NAME, PATH, NAME, u"StatusChanged"_s, this, SLOT(loadStatus()));
     bus.connect(NAME, PATH, NAME, u"ExtrasChanged"_s, this, SLOT(loadExtras()));
     bus.connect(NAME, PATH, NAME, u"InstallProgress"_s, this, SLOT(setProgress(QString, uint)));
+    bus.connect(NAME, PATH, NAME, u"DownloadProgress"_s, this, SLOT(setDownload(qulonglong, qulonglong, qulonglong)));
 
     auto watcher = new QDBusServiceWatcher(NAME, bus, QDBusServiceWatcher::WatchForOwnerChange, this);
     connect(watcher, &QDBusServiceWatcher::serviceRegistered, this, &Daemon::load);
@@ -202,8 +203,30 @@ void Daemon::setProgress(const QString &name, uint percent)
     }
 }
 
+void Daemon::setDownload(qulonglong done, qulonglong total, qulonglong perSecond)
+{
+    const QLocale locale;
+    const auto size = [&locale](qulonglong bytes) {
+        return locale.formattedDataSize(qint64(bytes), bytes < 1'000'000'000 ? 0 : 1, QLocale::DataSizeSIFormat);
+    };
+    if (done >= total) {
+        m_downloadDetails.clear();
+    } else if (perSecond == 0) {
+        m_downloadDetails = tr("%1 of %2, waiting for the server").arg(size(done), size(total));
+    } else {
+        const qulonglong minutes = (total - done) / perSecond / 60 + 1;
+        const QString left = minutes == 1 ? tr("about a minute left")
+            : minutes <= 90               ? tr("about %1 minutes left").arg(minutes)
+                                          : tr("about %1 hours left").arg((minutes + 59) / 60);
+        const QString speed = locale.formattedDataSize(qint64(perSecond), perSecond < 1'000'000 ? 0 : 1, QLocale::DataSizeSIFormat);
+        m_downloadDetails = tr("%1 of %2, %3/s, %4").arg(size(done), size(total), speed, left);
+    }
+    Q_EMIT progressChanged();
+}
+
 void Daemon::add(const QString &extra)
 {
+    m_downloadDetails.clear();
     setProgress(extra, 0);
     ask(u"Add"_s, {extra}, this, [this, extra](const QDBusMessage &) { Q_EMIT added(extra); }, [this](const QString &error) { Q_EMIT failed(error); });
 }
@@ -246,6 +269,7 @@ void Daemon::hibernate()
 
 void Daemon::download(bool google)
 {
+    m_downloadDetails.clear();
     setProgress(u"android"_s, 0);
     const auto setProblem = [this](const QString &problem) {
         m_downloadProblem = problem;

@@ -82,8 +82,8 @@ in
       type = types.bool;
       default = true;
       description = ''
-        Whether to download Android, about 1 GB, if Waydroid doesn't have it yet. Otherwise the settings panel and
-        `apklander download` can do that once.
+        Whether to download Android if Waydroid doesn't have it yet. That's 1 GB, or 1.4 GB with Google Play. Otherwise
+        the settings panel and `apklander download` can do that once.
       '';
     };
 
@@ -224,6 +224,11 @@ in
         ];
       };
 
+      systemd.services."apklander-download@" = {
+        overrideStrategy = "asDropin";
+        path = [ waydroid ];
+      };
+
       systemd.services.apklander-download = mkIf cfg.downloadAndroid {
         description = "Download Android for Waydroid";
         wantedBy = [ "multi-user.target" ];
@@ -235,7 +240,7 @@ in
         unitConfig.ConditionPathExists = "!/var/lib/waydroid/waydroid_base.prop";
         path = [ waydroid ];
         script = ''
-          waydroid init ${lib.optionalString cfg.googlePlay "-s GAPPS"}
+          ${setup} download ${if cfg.googlePlay then "gapps" else "vanilla"}
           ${install}
         '';
         serviceConfig = {

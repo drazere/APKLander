@@ -37,6 +37,7 @@ Requires:       gawk
 Requires:       libX11-common
 Requires:       polkit
 Requires:       unzip
+Requires:       util-linux-core
 Recommends:     %{name}-settings
 
 %description
@@ -72,6 +73,9 @@ cargo build --locked --release --package apklander
 %install
 packaging/install %{buildroot} target/release/apklander apklander-bridge-%{version}
 %cmake_install
+# Fedora's Waydroid only downloads Android for administrators.
+sed -i 's/|download@(vanilla|gapps)//' %{buildroot}%{_datadir}/polkit-1/rules.d/io.github.drazere.APKLander.rules
+! grep -q 'gapps' %{buildroot}%{_datadir}/polkit-1/rules.d/io.github.drazere.APKLander.rules
 
 %check
 cargo test --locked --release --package apklander

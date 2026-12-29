@@ -33,7 +33,7 @@ check() {
 }
 
 package_apklander() {
-  depends=(waydroid bash coreutils curl dbus diffutils gawk glibc grep libgcc libx11 polkit sed systemd unzip)
+  depends=(waydroid bash coreutils curl dbus diffutils gawk glibc grep libgcc libx11 polkit sed systemd unzip util-linux)
   optdepends=('apklander-settings: choose what apps can use, and install app files')
   install=apklander.install
   cd "APKLander-$pkgver"

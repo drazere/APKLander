@@ -64,6 +64,15 @@ FormCard.FormCard {
                 // Nobody knows how long the rest takes.
                 indeterminate: value === 0 || value === 1
             }
+            Controls.Label {
+                // Google Play is another version of all of Android.
+                visible: card.extra === "google-play" && text !== ""
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                opacity: 0.7
+                font: Kirigami.Theme.smallFont
+                text: Daemon.downloadDetails
+            }
         }
     }
 

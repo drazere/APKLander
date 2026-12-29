@@ -20,7 +20,8 @@ Confirm {
         Controls.Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            text: qsTr("Apps run in an Android from the Waydroid project. It's a download of about 1 GB and needs 3 GB on the disk.")
+            // Afterwards it takes about 1 GB less, because the downloaded files are deleted.
+            text: qsTr("Apps run in an Android from the Waydroid project. It's a download of %1 GB, and needs %2 GB of free space on the disk.").arg((google.checked ? 1.4 : 1).toLocaleString(Qt.locale(), "f", google.checked ? 1 : 0)).arg((google.checked ? 4.5 : 3.5).toLocaleString(Qt.locale(), "f", 1))
         }
         Controls.Label {
             Layout.fillWidth: true

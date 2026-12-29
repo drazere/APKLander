@@ -2,17 +2,17 @@
 //! Talking to Waydroid itself.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     env, fs,
     path::{Path, PathBuf},
     process::{self, Stdio},
     sync::mpsc,
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use zbus::{
-    blocking::{Connection, MessageIterator, Proxy, fdo::DBusProxy},
+    blocking::{Connection, Proxy},
     proxy::MethodFlags,
     zvariant::DynamicDeserialize,
     zvariant::OwnedObjectPath,
@@ -23,9 +23,8 @@ use crate::{Result, dbus::Reply};
 /// Where `apklander-setup` puts the file that starts the bridge inside Android.
 const BRIDGE_SERVICE: &str = "/var/lib/waydroid/overlay/system/etc/init/apklander.rc";
 
-/// The name of Waydroid's service on the system bus, and the part of it that downloads Android.
+/// The name of Waydroid's service on the system bus.
 const SERVICE: &str = "id.waydro.Container";
-const INITIALIZER: &str = "/Initializer";
 
 const SYSTEMD: &str = "org.freedesktop.systemd1";
 
@@ -202,120 +201,137 @@ fn is_not_downloaded(error: &zbus::Error) -> bool {
 /// Where distributions put images of their own. Waydroid doesn't replace those.
 const FIXED_IMAGES: [&str; 2] = ["/etc/waydroid-extra/images", "/usr/share/waydroid-extra/images"];
 
-/// Room for the download, which is deleted afterwards, and for the new image being larger.
-const SPACE_NEEDED: u64 = 3_000_000_000;
-
 /// Whether Android could be replaced with another version.
 pub fn check_replaceable() -> Result<()> {
     if let Some(folder) = FIXED_IMAGES.iter().find(|folder| Path::new(folder).exists()) {
         return Err(format!("Android comes from {folder} on this computer, so it can't be replaced").into());
     }
-    check_space()
+    // For the download, which is deleted afterwards, and for the new image being larger.
+    check_space(3_000_000_000)
 }
 
-fn check_space() -> Result<()> {
+/// Where a download that isn't complete waits for the next try.
+const DOWNLOADS: &str = "/var/lib/waydroid/apklander-download";
+
+fn check_space(needed: u64) -> Result<()> {
     // Waydroid only creates its folder with the first download.
     let disk = rustix::fs::statvfs("/var/lib/waydroid").or_else(|_| rustix::fs::statvfs("/var/lib"))?;
-    if disk.f_bavail * disk.f_frsize < SPACE_NEEDED {
-        return Err("This needs 3 GB of free space on the disk with /var/lib/waydroid".into());
+    let files = fs::read_dir(DOWNLOADS).into_iter().flatten().flatten();
+    let arrived: u64 = files.filter_map(|file| Some(file.metadata().ok()?.len())).sum();
+    if disk.f_bavail * disk.f_frsize + arrived < needed {
+        let needed = needed as f64 / 1e9;
+        return Err(format!("This needs {needed} GB of free space on the disk with /var/lib/waydroid").into());
     }
     Ok(())
 }
 
 /// Downloads Android for the first time, and puts our part into it.
-pub fn download_android(google: bool, on_progress: impl Fn(u32)) -> Result<()> {
-    check_space()?;
-    run_initializer(google, on_progress)?;
+pub fn download_android(google: bool, on_progress: impl Fn(Download)) -> Result<()> {
+    // Images of the computer's own are used as they are.
+    if !FIXED_IMAGES.iter().any(|folder| Path::new(folder).exists()) {
+        check_space(if google { 4_500_000_000 } else { 3_500_000_000 })?;
+    }
+    fetch(google, on_progress)?;
     if bridge_is_installed() { Ok(()) } else { set_up() }
 }
 
 /// Replaces Android with the version that has Google's apps, or with the one that doesn't. Apps and data stay. This
 /// stops Android, and nobody may start it before this has ended, which can take many minutes.
-pub fn replace_android(google: bool, on_progress: impl Fn(u32)) -> Result<()> {
+pub fn replace_android(google: bool, on_progress: impl Fn(Download)) -> Result<()> {
     container()?.call::<_, _, ()>("Stop", &true).map_err(|error| format!("can't stop Android: {error}"))?;
-    run_initializer(google, on_progress)
+    fetch(google, on_progress)
 }
 
-/// Waydroid's service does the work and has the rights for it.
-fn run_initializer(google: bool, on_progress: impl Fn(u32)) -> Result<()> {
-    // Everything the service says from now on, in order.
-    let bus = Connection::system()?;
-    let messages = MessageIterator::from(&bus);
-    let rules = DBusProxy::new(&bus)?;
-    rules.add_match_rule(
-        format!("type='signal',sender='{SERVICE}',path='{INITIALIZER}'").as_str().try_into()?,
-    )?;
-    rules.add_match_rule(
-        format!("type='signal',member='NameOwnerChanged',arg0='{SERVICE}'").as_str().try_into()?,
-    )?;
-    let channel = |name| format!("https://ota.waydro.id/{name}");
-    let wanted = HashMap::from([
-        ("system_channel", channel("system")),
-        ("vendor_channel", channel("vendor")),
-        ("system_type", if google { "GAPPS" } else { "VANILLA" }.into()),
-    ]);
-    // With Waydroid's own servers, this doesn't need a password, except on Fedora.
-    let initializer = Proxy::new(&bus, SERVICE, INITIALIZER, "id.waydro.Initializer")?;
-    initializer.call::<_, _, ()>("Init", &wanted).map_err(|error| match error {
-        zbus::Error::MethodError(name, ..) if name.ends_with(".PermissionError") => {
-            let (system, vendor) = (channel("system"), channel("vendor"));
-            let version = if google { " -s GAPPS" } else { "" };
-            format!(
-                "This download needs the password of an administrator. If nothing asks you for it, run: \
-                 sudo waydroid init -c {system} -v {vendor}{version}"
-            )
-        }
-        error => error.to_string(),
-    })?;
+/// How much of Android has arrived, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Download {
+    pub done: u64,
+    pub total: u64,
+    /// On average over the last seconds. 0 if nothing arrives.
+    pub per_second: u64,
+}
 
-    let mut last_line = String::new();
-    let mut total = None;
-    for message in messages {
-        let message = message?;
-        let header = message.header();
-        match header.member().map(|member| member.as_str()) {
-            Some("ProgressChanged") => {
-                let text: String = message.body().deserialize()?;
-                let progress = downloaded(&text);
-                if let Some((done, size)) = progress
-                    && *total.get_or_insert(size) == size
-                {
-                    on_progress((done * 100.0 / size).clamp(0.0, 100.0) as u32);
-                } else if let Some(line) = text.trim().lines().last() {
-                    // It checks and unpacks the file, and then does the same with a second one that is much smaller.
-                    if total.is_some() {
-                        on_progress(100);
+/// Follows a download, whoever has started it.
+#[derive(Default)]
+pub struct DownloadWatch {
+    /// What had arrived at some times in the last seconds.
+    samples: VecDeque<(Instant, u64)>,
+}
+
+impl DownloadWatch {
+    /// `None` if nothing is known about it, or not yet.
+    pub fn look(&mut self) -> Option<Download> {
+        let (done, total) = arrived(&fs::read_to_string("/run/apklander/download").ok()?)?;
+        Some(Download { done, total, per_second: self.speed(Instant::now(), done) })
+    }
+
+    fn speed(&mut self, now: Instant, done: u64) -> u64 {
+        const TIME: Duration = Duration::from_secs(15);
+        // Damaged files are downloaded again.
+        if self.samples.back().is_some_and(|(_, before)| *before > done) {
+            self.samples.clear();
+        }
+        self.samples.push_back((now, done));
+        while self.samples.get(1).is_some_and(|(time, _)| now - *time >= TIME) {
+            self.samples.pop_front();
+        }
+        let (time, before) = self.samples[0];
+        ((done - before) as f64 / (now - time).as_secs_f64().max(1.0)) as u64
+    }
+}
+
+/// Reads what `apklander-setup download` says about itself: the bytes of finished files and of all, and the file that
+/// is arriving. Returns how many bytes are done, and all.
+fn arrived(text: &str) -> Option<(u64, u64)> {
+    let (numbers, file) = text.split_once('\n')?;
+    let (finished, total) = numbers.split_once(' ')?;
+    let total = total.parse().ok().filter(|total| *total > 0)?;
+    let part = fs::metadata(file.trim_end()).map_or(0, |file| file.len());
+    Some(((finished.parse::<u64>().ok()? + part).min(total), total))
+}
+
+/// Our own service downloads it, because that needs root.
+fn fetch(google: bool, on_progress: impl Fn(Download)) -> Result<()> {
+    let version = if google { "gapps" } else { "vanilla" };
+    let name = format!("apklander-download@{version}.service");
+    // On Fedora, this asks for the password of an administrator.
+    start_service(&name, "apklander-download@.service", true).map_err(|error| {
+        let error = error.to_string();
+        let error = error.trim_end_matches('.');
+        format!("Can't download Android: {error}. Run: sudo apklander-setup download {version}")
+    })?;
+    let mut watch = DownloadWatch::default();
+    loop {
+        thread::sleep(Duration::from_millis(500));
+        if let Some(download) = watch.look() {
+            on_progress(download);
+        }
+        let unit = unit(&name)?;
+        let (job, _): (u32, OwnedObjectPath) = unit.get_property("Job")?;
+        let state: String = unit.get_property("ActiveState")?;
+        match state.as_str() {
+            _ if job != 0 => {}
+            "active" | "activating" | "reloading" | "deactivating" => {}
+            "inactive" if is_downloaded() => return Ok(()),
+            _ => {
+                let service = Proxy::new(
+                    &Connection::system()?,
+                    SYSTEMD,
+                    unit.path().to_owned(),
+                    "org.freedesktop.systemd1.Service",
+                )?;
+                return Err(match service.get_property::<i32>("ExecMainStatus")? {
+                    3 => {
+                        "The download has stopped, because its servers can't be reached. Check the internet \
+                          connection and try again. It goes on where it has stopped"
+                            .into()
                     }
-                    if progress.is_none() {
-                        last_line = line.to_owned();
-                    }
-                }
+                    _ => format!("Android couldn't be downloaded. To see why, run: journalctl -u {name}")
+                        .into(),
+                });
             }
-            Some("Finished") => return Ok(()),
-            Some("Interrupted") => {
-                eprintln!("apklander: Waydroid couldn't download Android: {last_line}");
-                return Err(
-                    "The download was interrupted. Check the internet connection and try again".into()
-                );
-            }
-            Some("NameOwnerChanged") => {
-                // This may also have started it, and then there is a new owner.
-                let (_, _, new_owner): (String, String, String) = message.body().deserialize()?;
-                if new_owner.is_empty() {
-                    return Err("Waydroid's service has stopped. Try again".into());
-                }
-            }
-            _ => {}
         }
     }
-    Err("lost the connection to Waydroid's service".into())
-}
-
-/// Reads a line like "[Downloading] 12.3 MB/1191.4 MB    2.1 MB/s(approx.)".
-fn downloaded(text: &str) -> Option<(f64, f64)> {
-    let (done, rest) = text.trim().strip_prefix("[Downloading]")?.split_once("MB/")?;
-    let (size, _) = rest.split_once("MB")?;
-    Some((done.trim().parse().ok()?, size.trim().parse().ok().filter(|size| *size > 0.0)?))
 }
 
 /// What Android does with the CPU right now.
@@ -432,16 +448,23 @@ pub fn set_up() -> Result<()> {
     }
 }
 
-/// Whether a service of this computer downloads Android by itself, like the one of the NixOS module, or is about to.
+/// Whether a service of this computer downloads Android, or is about to. It's the one that the daemon starts, which goes
+/// on without it, or the one of the NixOS module.
 pub fn is_downloading() -> bool {
-    let check = || -> Result<bool> {
-        let unit = unit("apklander-download.service")?;
-        // It waits for the network first.
-        let (job, _): (u32, OwnedObjectPath) = unit.get_property("Job")?;
-        let state: String = unit.get_property("ActiveState")?;
-        Ok(job != 0 || ["active", "activating"].contains(&&*state))
+    /// Name, description, three states, the unit it follows, path, and the number, kind and path of its job.
+    type Unit =
+        (String, String, String, String, String, String, OwnedObjectPath, u32, String, OwnedObjectPath);
+    let check = || -> zbus::Result<bool> {
+        let names: &[&str] = &["apklander-download.service", "apklander-download@*.service"];
+        let states: &[&str] = &[];
+        let units: Vec<Unit> = systemd()?.call("ListUnitsByPatterns", &(states, names))?;
+        // Before it starts, it waits for the network.
+        Ok(units.iter().any(|unit| unit.7 != 0 || ["active", "activating"].contains(&unit.3.as_str())))
     };
-    check().unwrap_or(false)
+    check().unwrap_or_else(|error| {
+        eprintln!("apklander: can't ask whether Android is being downloaded: {error}");
+        false
+    })
 }
 
 fn systemd() -> zbus::Result<Proxy<'static>> {
@@ -486,11 +509,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_download_progress() {
-        let line = "\r[Downloading]  297.75 MB/1191.0 MB    12.31 MB/s(approx.) ";
-        assert_eq!(downloaded(line), Some((297.75, 1191.0)));
-        assert_eq!(downloaded("[12:00:00] Validating system image\n"), None);
-        assert_eq!(downloaded("[Downloading] 0.0 MB/0.0 MB"), None);
+    fn reads_what_has_arrived() {
+        assert_eq!(arrived("190 1381\n/nowhere/file\n"), Some((190, 1381)));
+        assert_eq!(arrived("1381 1381\n\n"), Some((1381, 1381)));
+        assert_eq!(arrived("0 0\n\n"), None);
+        assert_eq!(arrived(""), None);
+        let file = std::env::temp_dir().join(format!("apklander-arrived-{}", process::id()));
+        fs::write(&file, [0; 100]).unwrap();
+        assert_eq!(arrived(&format!("190 1381\n{}\n", file.display())), Some((290, 1381)));
+        assert_eq!(arrived(&format!("190 200\n{}\n", file.display())), Some((200, 200)));
+        fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn measures_the_speed_of_a_download() {
+        let start = Instant::now();
+        let mut watch = DownloadWatch::default();
+        let mut speed = |seconds, done| watch.speed(start + Duration::from_secs(seconds), done);
+        // What was there before doesn't count.
+        assert_eq!(speed(0, 5000), 0);
+        assert_eq!(speed(1, 6000), 1000);
+        assert_eq!(speed(10, 15000), 1000);
+        // Only the last seconds count.
+        assert_eq!(speed(30, 15000), 0);
+        assert_eq!(speed(32, 0), 0);
+        assert_eq!(speed(34, 4000), 2000);
     }
 
     #[test]

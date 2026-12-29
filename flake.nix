@@ -53,15 +53,20 @@
 
       nixosModules.default = import ./nix/module.nix { packages.${system} = packages; };
 
-      # Starts Android in a virtual machine: nix build .#checks.x86_64-linux.nixos -L
-      checks.${system}.nixos = pkgs.callPackage ./nix/test.nix {
-        module = self.nixosModules.default;
-        testApps = androidPkgs.callPackage ./nix/test-apps.nix { };
-        oldBridge = self.packages.${system}.bridge.overrideAttrs {
-          postPatch = ''
-            sed -i 's/PROTOCOL_VERSION = [0-9]*/PROTOCOL_VERSION = 1/' \
-              bridge/src/io/github/drazere/apklander/bridge/Connection.kt
-          '';
+      checks.${system} = {
+        # Downloads from servers that are slow, break off or send something else.
+        download = pkgs.callPackage ./nix/test-download.nix { };
+
+        # Starts Android in a virtual machine: nix build .#checks.x86_64-linux.nixos -L
+        nixos = pkgs.callPackage ./nix/test.nix {
+          module = self.nixosModules.default;
+          testApps = androidPkgs.callPackage ./nix/test-apps.nix { };
+          oldBridge = self.packages.${system}.bridge.overrideAttrs {
+            postPatch = ''
+              sed -i 's/PROTOCOL_VERSION = [0-9]*/PROTOCOL_VERSION = 1/' \
+                bridge/src/io/github/drazere/apklander/bridge/Connection.kt
+            '';
+          };
         };
       };
 

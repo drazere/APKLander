@@ -448,8 +448,8 @@ impl Daemon {
         self.set_android(Android::Downloading);
         let queue = self.commands.queue();
         std::thread::spawn(move || {
-            let on_progress = |percent| {
-                let _ = queue.push(Command::ReplaceProgress(percent));
+            let on_progress = |download| {
+                queue.push(Command::Progress { download, is_ours: true });
             };
             let result = if is_first {
                 waydroid::download_android(google, on_progress)
@@ -530,10 +530,14 @@ impl Daemon {
                     let _ = reply.try_send(Err("Android isn't running with Google Play".into()));
                 }
             }
-            Command::ReplaceProgress(percent) => {
-                let is_first = self.replacement.as_ref().is_some_and(|replacement| replacement.is_first);
-                let name = if is_first { "android" } else { Extra::GooglePlay.name() };
-                self.commands.install_progress(name, percent);
+            Command::Progress { download, is_ours } => {
+                // Both may be watching the same one.
+                if is_ours == self.replacement.is_some() {
+                    let is_first = self.replacement.as_ref().is_none_or(|replacement| replacement.is_first);
+                    let name = if is_first { "android" } else { Extra::GooglePlay.name() };
+                    self.commands.install_progress(name, (download.done * 100 / download.total) as u32);
+                    self.commands.download_progress(download);
+                }
             }
             Command::Download { google, reply } => self.download_android(google, reply),
             Command::Downloaded => {

@@ -13,7 +13,7 @@ use crate::{
     Result,
     bridge::Bridge,
     dbus::{Command, Queue},
-    waydroid::{self, State},
+    waydroid::{self, DownloadWatch, State},
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -26,7 +26,7 @@ const RESTART_LIMIT: Duration = Duration::from_secs(20);
 
 const DOWNLOAD_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Whether a thread is waiting for someone else to download Android.
+/// Whether a thread is waiting for Android to be downloaded, maybe by someone else.
 static IS_WAITING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug)]
@@ -55,7 +55,7 @@ pub enum Outcome {
     /// Android isn't running and wasn't to be started.
     Stopped,
     NotDownloaded,
-    /// A service of this computer is downloading it, on NixOS for example.
+    /// A service of this computer is downloading it. An earlier daemon may have started that.
     Downloading,
     Failed(String),
 }
@@ -75,16 +75,30 @@ pub fn find(start: bool, queue: Queue) {
         let is_missing = start && matches!(outcome, Outcome::Downloading | Outcome::NotDownloaded);
         queue.push(Command::Android(outcome));
         if is_missing && !IS_WAITING.swap(true, Ordering::Relaxed) {
-            wait_for_download();
+            wait_for_download(&queue);
             IS_WAITING.store(false, Ordering::Relaxed);
             queue.push(Command::Downloaded);
         }
     });
 }
 
-fn wait_for_download() {
-    while !waydroid::is_downloaded() || waydroid::is_downloading() {
+fn wait_for_download(queue: &Queue) {
+    let mut watch = DownloadWatch::default();
+    let mut was_downloading = waydroid::is_downloading();
+    loop {
         thread::sleep(DOWNLOAD_INTERVAL);
+        let is_downloading = waydroid::is_downloading();
+        if !is_downloading && waydroid::is_downloaded() {
+            return;
+        }
+        if is_downloading != was_downloading {
+            was_downloading = is_downloading;
+            let outcome = if is_downloading { Outcome::Downloading } else { Outcome::NotDownloaded };
+            queue.push(Command::Android(outcome));
+        }
+        if is_downloading && let Some(download) = watch.look() {
+            queue.push(Command::Progress { download, is_ours: false });
+        }
     }
 }
 

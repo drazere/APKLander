@@ -1,0 +1,11 @@
+# The daemon starts this for the first download of Android, or to replace it. The part after the @ is "vanilla", or "gapps"
+# for the version with Google Play.
+[Unit]
+Description=Download Android (%i)
+
+[Service]
+Type=oneshot
+ExecStart=@bindir@/apklander-setup download %i
+TimeoutStartSec=infinity
+# Waydroid also prepares some of the computer's devices, which has to be visible to everyone. So this has no private
+# folders.

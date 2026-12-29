@@ -94,7 +94,7 @@ Kirigami.ScrollablePage {
             readonly property bool isDownloading: Daemon.android === "downloading"
             readonly property real progress: isDownloading ? Daemon.progress.android ?? 0 : 0
             text: !isDownloading ? qsTr("Android is starting…") : progress === 1 ? qsTr("Android is being set up…") : progress > 0 ? qsTr("Android is being downloaded: %1 %").arg(Math.round(progress * 100)) : qsTr("Android is being downloaded…")
-            explanation: isDownloading ? qsTr("This can take some minutes. You can close this window meanwhile.") : ""
+            explanation: isDownloading ? [Daemon.downloadDetails, qsTr("You can close this window meanwhile. If the connection breaks off, the download goes on where it stopped.")].filter(line => line !== "").join("\n") : ""
             progressBar.value: progress * 100
             // Nobody knows how long the rest takes.
             determinate: progress > 0 && progress < 1
