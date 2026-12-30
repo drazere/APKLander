@@ -78,25 +78,27 @@ It asks whether to trust the key. The fingerprint has to be `B6DC29C6D98CEE1205A
 
 ### Debian 13
 
-Download both `.deb` files from the [latest release](https://github.com/drazere/APKLander/releases/latest), and run this
-in the folder with the downloads. They don't update by themselves yet. Waydroid is in Debian's [backports](https://backports.debian.org/Instructions/), so add those first:
+The same repository works with apt. Waydroid is in Debian's
+[backports](https://backports.debian.org/Instructions/), so the first command adds those:
 
 ```sh
 echo 'deb http://deb.debian.org/debian trixie-backports main' | sudo tee /etc/apt/sources.list.d/backports.list
+sudo wget -O /etc/apt/sources.list.d/apklander.sources https://drazere.github.io/apklander-packages/deb/apklander.sources
 sudo apt update
-sudo apt install ./apklander_*.deb ./apklander-settings_*.deb
+sudo apt install apklander-settings
 ```
 
 ### Ubuntu 26.04 and 26.10
 
-Download both `.deb` files from the [latest release](https://github.com/drazere/APKLander/releases/latest). They don't
-update by themselves yet. On 26.04, first add
-[Waydroid's own repository](https://docs.waydro.id/usage/install-on-desktops). Then run this in the folder with the
-downloads:
+On 26.04, first add [Waydroid's own repository](https://docs.waydro.id/usage/install-on-desktops). Then run:
 
 ```sh
-sudo apt install ./apklander_*.deb ./apklander-settings_*.deb
+sudo wget -O /etc/apt/sources.list.d/apklander.sources https://drazere.github.io/apklander-packages/deb/apklander.sources
+sudo apt update
+sudo apt install apklander-settings
 ```
+
+If you installed the downloaded `.deb` files before, the same commands update them.
 
 ### NixOS
 
@@ -180,6 +182,9 @@ apklander config performance.cores 4
 
 Turn on the apps again that you have turned off, then remove both packages. Your Android apps and their data stay, for
 Waydroid.
+
+The [package repository](https://github.com/drazere/apklander-packages#readme) says how to remove it from your system
+too.
 
 ## Contributing
 

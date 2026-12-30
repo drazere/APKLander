@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Signs packages and adds them to the repository that package managers get updates from. Commit and push SITE after it.
 #
-#   packaging/publish arch|rpm SITE PACKAGE...
+#   packaging/publish arch|rpm|deb SITE PACKAGE...
 #
 # SITE is a checkout of https://github.com/drazere/apklander-packages. APKLANDER_KEYS is the folder with the signing key,
-# ~/.local/share/apklander-signing if it isn't set. "arch" needs repo-add, and "rpm" needs rpmsign and createrepo_c.
+# ~/.local/share/apklander-signing if it isn't set. "arch" needs repo-add, "rpm" needs rpmsign and createrepo_c, and "deb"
+# needs dpkg and apt-ftparchive.
 set -euo pipefail
 [ $# -ge 3 ] || { sed -n '2,/^set /s/^# \{0,1\}//p' "$0"; exit 2; }
 kind=$1 site=$(realpath "$2")
@@ -94,6 +95,50 @@ repo_gpgcheck=1
 # A new version of Fedora can be there before the packages for it.
 skip_if_unavailable=1
 E
+  ;;
+deb)
+  to=$site/deb
+  mkdir -p "$to/by-hash/SHA256"
+  for package; do
+    name=$(dpkg-deb --field "$package" Package) version=$(dpkg-deb --field "$package" Version)
+    old=()
+    for other in "$to/${name}_"*.deb; do
+      [ -e "$other" ] && [ "${other##*/}" != "${package##*/}" ] || continue
+      if dpkg --compare-versions "$version" le "$(dpkg-deb --field "$other" Version)"; then
+        echo "${package##*/} is older than the published one" >&2
+        exit 1
+      fi
+      old+=("$other")
+    done
+    add "$package" "$to"
+    [ ${#old[@]} = 0 ] || rm "${old[@]}"
+  done
+  cd "$to"
+  # The servers of GitHub Pages can have an old list and a new signature for some minutes. So apt asks for a list by its
+  # checksum, and the lists from the last time stay.
+  before=$([ ! -e Packages ] || sha256sum Packages Packages.gz | cut -d ' ' -f 1)
+  apt-ftparchive packages . >Packages
+  gzip -9nc Packages >Packages.gz
+  now=$(sha256sum Packages Packages.gz | cut -d ' ' -f 1)
+  for list in by-hash/SHA256/*; do
+    [ ! -e "$list" ] || grep -qxF "${list##*/}" <<<"$before"$'\n'"$now" || rm "$list"
+  done
+  for list in Packages Packages.gz; do cp "$list" "by-hash/SHA256/$(sha256sum "$list" | cut -d ' ' -f 1)"; done
+  {
+    printf '%s\n' 'Origin: APKLander' 'Label: APKLander' 'Suite: stable' 'Codename: stable' 'Architectures: amd64' \
+      'Acquire-By-Hash: yes' "Date: $(LC_ALL=C date -Ru)" 'SHA256:'
+    for list in Packages Packages.gz; do
+      echo " $(sha256sum "$list" | cut -d ' ' -f 1) $(stat -c %s "$list") $list"
+    done
+  } >Release
+  gpg --yes --local-user "$key" --clearsign --output InRelease Release
+  gpg --yes --local-user "$key" --armor --detach-sign --output Release.gpg Release
+  {
+    printf '%s\n' 'Types: deb' 'URIs: https://drazere.github.io/apklander-packages/deb' 'Suites: ./' \
+      'Architectures: amd64' 'Signed-By:'
+    # An empty line would end the entry.
+    sed 's/^$/./; s/^/ /' "$site/apklander.asc"
+  } >apklander.sources
   ;;
 *) echo "unknown kind: $kind" >&2 && exit 2 ;;
 esac
