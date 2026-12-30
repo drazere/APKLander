@@ -21,7 +21,8 @@ build/
 *.keystore
 *.pem
 
-# Settings of this computer
+# Notes and settings of this computer
+*.local.md
 /.build-host
 local.properties
 .direnv/
