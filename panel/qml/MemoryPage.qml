@@ -142,6 +142,7 @@ Kirigami.ScrollablePage {
                     size: Kirigami.Units.iconSizes.medium
                 }
                 Delegates.TitleSubtitle {
+                    subtitleFont: Fonts.small
                     Layout.fillWidth: true
                     title: row.name
                     subtitle: [row.used ? qsTr("In use") : row.system ? qsTr("Part of Android") : qsTr("In the background"), row.swap > 1024 ** 2 ? qsTr("%1 in swap").arg(page.size(row.swap)) : ""].filter(text => text !== "").join(" · ")

@@ -70,7 +70,7 @@ FormCard.FormCard {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 opacity: 0.7
-                font: Kirigami.Theme.smallFont
+                font: Fonts.small
                 text: Daemon.downloadDetails
             }
         }

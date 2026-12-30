@@ -51,6 +51,7 @@ Kirigami.ScrollablePage {
                     size: Kirigami.Units.iconSizes.medium
                 }
                 Delegates.TitleSubtitle {
+                    subtitleFont: Fonts.small
                     Layout.fillWidth: true
                     title: row.name
                     subtitle: row.packageName

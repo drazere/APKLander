@@ -132,6 +132,7 @@ Kirigami.ScrollablePage {
             contentItem: RowLayout {
                 spacing: 0
                 Delegates.TitleSubtitle {
+                    subtitleFont: Fonts.small
                     Layout.fillWidth: true
                     // The switch is there.
                     Layout.rightMargin: row.indicator.width + row.spacing

@@ -37,7 +37,7 @@ Confirm {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             opacity: 0.7
-            font: Kirigami.Theme.smallFont
+            font: Fonts.small
             text: qsTr("You can also add Google Play or another app store later.")
         }
     }

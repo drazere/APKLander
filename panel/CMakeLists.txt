@@ -25,6 +25,7 @@ qt_add_executable(apklander-settings
   src/daemon.cpp src/daemon.h
   src/lists.cpp src/lists.h
 )
+set_source_files_properties(qml/Fonts.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 qt_add_qml_module(apklander-settings
   URI io.github.drazere.apklander
   # Only for qmllint, on systems that keep every library in a folder of its own.
@@ -48,6 +49,7 @@ qt_add_qml_module(apklander-settings
     qml/FixedNote.qml
     qml/TimeZonePage.qml
     qml/AppIcon.qml
+    qml/Fonts.qml
     qml/LiveSwitch.qml
     qml/SettingSwitch.qml
     qml/SettingChoice.qml

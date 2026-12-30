@@ -79,6 +79,7 @@ Kirigami.ScrollablePage {
                     size: Kirigami.Units.iconSizes.large
                 }
                 Delegates.TitleSubtitle {
+                    subtitleFont: Fonts.small
                     Layout.fillWidth: true
                     title: row.name
                     subtitle: row.open ? qsTr("Open") : ""
