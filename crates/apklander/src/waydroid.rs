@@ -385,7 +385,9 @@ fn fetch(wanted: Downloaded, on_progress: impl Fn(Download)) -> Result<()> {
     start_service(&name, "apklander-download@.service", true).map_err(|error| {
         let error = error.to_string();
         let error = error.trim_end_matches('.');
-        format!("Can't download Android: {error}. Run: sudo apklander-setup download {version}")
+        // Android runs again after this, and then the script refuses to replace it.
+        let stop = if is_downloaded() { "apklander stop && " } else { "" };
+        format!("Can't download Android: {error}. Run: {stop}sudo apklander-setup download {version}")
     })?;
     let mut watch = DownloadWatch::default();
     loop {
