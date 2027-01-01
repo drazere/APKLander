@@ -125,7 +125,9 @@ fn linux() -> Finding {
         return problem(waydroid::KERNEL_REPLACED);
     }
     let read = |path: &Path| fs::read_to_string(path).unwrap_or_default();
-    let is_loaded = Path::new("/dev/binder").exists() || has_binder(&read(Path::new("/proc/filesystems")));
+    // Debian's kernel only has the driver, without the file system. Waydroid gives its device another name then.
+    let is_loaded = ["/dev/binder", "/sys/module/binder_linux"].iter().any(|path| Path::new(path).exists())
+        || has_binder(&read(Path::new("/proc/filesystems")));
     if is_loaded {
         return fine("The kernel has binder, which Android needs");
     }
