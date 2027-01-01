@@ -101,6 +101,7 @@ testers.runNixOSTest {
 
   testScript = ''
     import json
+    import re
     import time
 
     RUNTIME = "/run/user/$(id -u)"
@@ -152,6 +153,18 @@ testers.runNixOSTest {
             alice("apklander status") + " | grep -x 'Apps have no internet. Android is only connected to this computer'",
             timeout=60,
         )
+
+    with subtest("The usual reasons for problems are found"):
+        # It fails, because this machine has no internet.
+        status, report = machine.execute(alice("apklander doctor"))
+        print(report)
+        assert status == 1, status
+        for line in [
+            r"ok +Sound ", r"ok +Linux +The kernel has binder", r"ok +Waydroid +Version 1", r"ok +Android +It's running",
+            r"ok +ARM apps +They run through libndk_translation", r"ok +Disk ", r"PROBLEM +Internet +Apps have no internet",
+            r"ok +Settings ",
+        ]:
+            assert re.search(f"^{line}", report, re.M), line
 
     with subtest("Fixed settings reach Android and can't be changed"):
         assert fixed_settings() == [

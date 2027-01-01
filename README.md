@@ -193,6 +193,12 @@ Report problems and ask questions in the [issues](https://github.com/drazere/APK
 
 ## Troubleshooting
 
+If apps don't open or something is missing, this looks for the usual reasons and changes nothing:
+
+```bash
+apklander doctor
+```
+
 ### Apps have no internet
 
 If Android isn't connected, APKLander's settings and `apklander status` say so. The usual reason is a firewall on this

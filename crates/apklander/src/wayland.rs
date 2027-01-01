@@ -252,6 +252,11 @@ impl Wayland {
         Ok(Self { connection, queue, state })
     }
 
+    /// Whether the desktop has what the windows need. Opens none.
+    pub fn check() -> Result<()> {
+        Self::connect().map(drop)
+    }
+
     fn flush(&self) -> Result<()> {
         match self.connection.flush() {
             // The rest is sent on the next call.

@@ -67,21 +67,49 @@ pub fn is_downloaded() -> bool {
     Path::new("/var/lib/waydroid/waydroid_base.prop").exists()
 }
 
-/// Why Waydroid couldn't start Android, as far as that's visible from here.
-pub fn why_not_started() -> &'static str {
-    // On Arch, an update removes the drivers of the running kernel. Those that weren't needed until then, such as the
-    // ones for Waydroid's network, can't be loaded any more.
+pub const KERNEL_REPLACED: &str =
+    "Linux was updated since this computer started. Restart it, so that Android can start";
+
+/// On Arch, an update removes the drivers of the running kernel. Those that weren't needed until then, such as the ones
+/// for Waydroid's network, can't be loaded any more.
+pub fn is_kernel_replaced() -> bool {
     let drivers = Path::new("/usr/lib/modules");
     let release = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
-    if drivers.exists() && !drivers.join(release.trim()).exists() {
-        return "Linux was updated since this computer started. Restart it, so that Android can start";
-    }
-    // Waydroid gives Android this socket, and doesn't start without it.
+    drivers.exists() && !drivers.join(release.trim()).exists()
+}
+
+pub const NO_SOUND: &str = "Android needs a sound service, and none is running. If pipewire-pulse or pulseaudio was \
+                            just installed, log out and in again. Otherwise install one of them";
+
+/// Waydroid gives Android the socket of the sound service, and doesn't start without it.
+pub fn has_sound() -> bool {
     let folder = env::var_os("PULSE_RUNTIME_PATH").map(PathBuf::from);
     let folder = folder.or_else(|| Some(PathBuf::from(env::var_os("XDG_RUNTIME_DIR")?).join("pulse")));
-    if folder.is_some_and(|folder| !folder.join("native").exists()) {
-        return "Android needs a sound service, and none is running. If pipewire-pulse or pulseaudio was just installed, \
-                log out and in again. Otherwise install one of them";
+    folder.is_none_or(|folder| folder.join("native").exists())
+}
+
+/// What runs ARM apps on other processors, if Android has that.
+pub fn arm_translator() -> Option<String> {
+    let properties = fs::read_to_string("/var/lib/waydroid/waydroid_base.prop").ok()?;
+    let name = properties.lines().find_map(|line| line.strip_prefix("ro.dalvik.vm.native.bridge="))?.trim();
+    (!["", "0"].contains(&name)).then(|| name.trim_end_matches(".so").to_owned())
+}
+
+/// Free bytes for Android itself or for its apps and their files, whichever has less. They can be on different disks.
+pub fn free_space() -> Result<u64> {
+    let free = |folder: &Path| rustix::fs::statvfs(folder).map(|disk| disk.f_bavail * disk.f_frsize);
+    let system = free(Path::new("/var/lib/waydroid"))?;
+    // Only exists once Android has started.
+    Ok(free(&data_home()?.join("waydroid")).map_or(system, |apps| apps.min(system)))
+}
+
+/// Why Waydroid couldn't start Android, as far as that's visible from here.
+pub fn why_not_started() -> &'static str {
+    if is_kernel_replaced() {
+        return KERNEL_REPLACED;
+    }
+    if !has_sound() {
+        return NO_SOUND;
     }
     "Waydroid couldn't start Android. To see why, run: waydroid session start"
 }

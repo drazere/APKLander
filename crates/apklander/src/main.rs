@@ -7,6 +7,7 @@ mod config;
 mod daemon;
 mod dbus;
 mod desktop;
+mod doctor;
 mod files;
 mod hibernation;
 mod keyboard;
@@ -57,6 +58,7 @@ Usage:
   apklander kill PACKAGE  End an app, with anything it does in the background
   apklander kill --unused End all apps that have no window and play nothing, except Android's own
   apklander status        Say whether Android is running
+  apklander doctor        Look for what keeps apps from working on this computer
   apklander sleep         Let Android sleep now, until an app opens
   apklander hibernate     Let it sleep now, and move its memory to swap
   apklander stop          Stop Android, and with it all open apps
@@ -98,6 +100,7 @@ fn main() -> ExitCode {
                 println!("{problem}");
             }
         }),
+        ["doctor"] => doctor::run(),
         ["sleep"] => dbus::rest(Rest::Sleep),
         ["hibernate"] => dbus::rest(Rest::Hibernate),
         ["stop"] => dbus::rest(Rest::Stop),
