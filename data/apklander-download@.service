@@ -1,5 +1,5 @@
 # The daemon starts this for the first download of Android, or to replace it. The part after the @ is "vanilla", or "gapps"
-# for the version with Google Play.
+# for the version with Google Play. Before that, it has "apklander-" for APKLander's version of Waydroid, or "original-".
 [Unit]
 Description=Download Android (%i)
 

@@ -6,6 +6,7 @@
   coreutils,
   curl,
   diffutils,
+  findutils,
   gawk,
   gnugrep,
   gnused,
@@ -40,6 +41,7 @@ stdenvNoCC.mkDerivation {
         coreutils
         curl
         diffutils
+        findutils
         gawk
         gnugrep
         gnused

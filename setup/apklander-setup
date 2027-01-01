@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Puts Android and APKLander's part for it into Waydroid, or removes that part. Needs root.
 #
-#   apklander-setup download vanilla|gapps   Download Android, or the version of it with Google Play
+#   apklander-setup download [apklander-|original-]vanilla|gapps
+#                                  Download Android, or the version of it with Google Play
 #   apklander-setup install [--bridge DIR] [--arm-translator DIR|download|auto]
 #   apklander-setup update         Like "install", if that was done before, and with the same ARM translator
 #   apklander-setup remove
@@ -15,9 +16,15 @@
 #   - a line about memory in /var/lib/waydroid/waydroid.cfg, and with an ARM translator, the lines about ARM. Waydroid then
 #     has to apply them, which "waydroid upgrade --offline" does. That restarts Android if it's running, so "update"
 #     leaves it for the next time in that case
+#   - with "remove", the addresses of Waydroid's lists of Android versions in the same file, if "download" has changed them
 #
 # "download" does what "waydroid init" does, but it goes on where an earlier try has stopped, and with the fastest of
-# several servers. It ends with 3 if it can't reach any of them.
+# several servers. It ends with 3 if it can't reach any of them, with 4 if Waydroid has a newer Android than the one that
+# APKLander's version is for, and with 5 if there isn't enough space.
+#
+# "apklander-" brings APKLander's version of Waydroid, and "original-" Waydroid's own. Both are the same Android, but
+# APKLander's has some fixed files on top, which come from github.com/drazere/waydroid. Without either, Android stays the
+# version that it is, and a new one is APKLander's.
 #
 # Android sees new files the next time it starts. Packages run "update" each time before Waydroid's service starts.
 # "install" without --arm-translator removes a translator that this script has installed before.
@@ -33,13 +40,24 @@ overlay=$waydroid/overlay
 list=$waydroid/apklander-files
 config=$waydroid/waydroid.cfg
 
-channels=https://ota.waydro.id
+# Lists of Android versions: Waydroid's own, and those of APKLander's version. Waydroid keeps the address of the one it
+# uses in its configuration, which is also how this script knows which version Android is.
+original=https://ota.waydro.id
+ours=https://drazere.github.io/waydroid
 downloads=$waydroid/apklander-download
 # The daemon reads this: how many bytes are done and how many there are, and the file that the next ones go to.
 progress=/run/apklander/download
 # Waydroid's files are on SourceForge, which chooses a server by itself. Sometimes that's a slow one, so these are others
 # in India, Hong Kong, Germany, the USA and Brazil.
 mirrors='excellmedia zenlayer deac-fra cytranet sinalbr'
+
+# The fixed files of APKLander's version.
+fixes_number=1
+fixes_sha256=9321bf0a74eaf0195fae24d580f227a580b850821c1cb685255c5afda409034f
+fixes_url=https://github.com/drazere/waydroid/releases/download/apklander-$fixes_number/waydroid-apklander-$fixes_number.zip
+fixes=/var/cache/apklander/waydroid-$fixes_number
+# Inside Android. It says which versions of Android the fixed files there are for, and which files those are.
+fixes_list=etc/apklander/waydroid
 
 translator_commit=68734c52556d3d7a6db34c603dd9276915c29f2f
 translator_sha256=a142d1586c9eafb5edf62277110f2128bc03066179a6783bcaa33ee322e1cbd0
@@ -173,6 +191,57 @@ download_translator() {
   echo "$cache"
 }
 
+config_value() { # $1: name
+  awk -v name="$1" '$1 == name { print $3; exit }' "$config" 2>/dev/null || true
+}
+
+has_fixes() { # Whether Android is APKLander's version
+  [[ $(config_value system_ota) == "$ours"/* ]]
+}
+
+fit() { # $1: what says which versions of Android the fixed files are for
+  [ -e "$1" ] && grep -q "^system_datetime $(config_value system_datetime) " "$1" &&
+    grep -q "^vendor_datetime $(config_value vendor_datetime) " "$1"
+}
+
+download_fixes() {
+  [ ! -e "$fixes" ] || return 0
+  echo "Downloading APKLander's fixes for Waydroid…" >&2
+  rm -rf "$fixes.new"
+  mkdir -p "$fixes.new"
+  curl -fsSL --connect-timeout 10 --max-time 300 --retry 5 -o "$fixes.new/zip" "$fixes_url" || exit 3
+  sha256sum --check --quiet <<<"$fixes_sha256  $fixes.new/zip" >&2
+  unzip -q "$fixes.new/zip" -d "$fixes.new"
+  mv -T "$fixes.new/waydroid-apklander-$fixes_number" "$fixes"
+  rm -r "$fixes.new"
+}
+
+installed_fixes() { # The fixed files that are in Android, and the list of them
+  [ -e "$overlay/system/$fixes_list" ] || return 0
+  echo "$fixes_list"
+  sed -n 's/^file //p' "$overlay/system/$fixes_list"
+}
+
+put_fixes() {
+  local names file mode
+  if fit "$fixes/versions"; then
+    cp "$fixes/versions" "$tmp/fixes"
+    names=$(cd "$fixes" && find system vendor -type f)
+    while IFS= read -r file; do
+      mode=644
+      case $file in vendor/bin/*) mode=755 ;; esac
+      put $mode "$fixes/$file" "${file#system/}"
+      echo "file ${file#system/}" >>"$tmp/fixes"
+    done < <(sort <<<"$names")
+    put 644 "$tmp/fixes" "$fixes_list"
+  elif fit "$overlay/system/$fixes_list"; then
+    # A new version of APKLander can want newer ones, but only "download" gets them.
+    mapfile -t -O ${#files[@]} files < <(installed_fixes)
+  else
+    echo "APKLander's fixes aren't for the Android that Waydroid has, so it stays without them" >&2
+  fi
+}
+
 set_properties() { # $1: which lines to replace in the [properties] section, $2: the new ones, or nothing
   local new
   new=$(awk -v keys="$1" -v add="$2" '
@@ -266,12 +335,36 @@ fetch() { # $1: address, $2: size, $3: file
   done
 }
 
-config_value() { # $1: name
-  awk -v name="$1" '$1 == name { print $3; exit }' "$config" 2>/dev/null || true
+set_list() { # $1: vendor or system, $2: address of the list of its versions, $3: date of the one that is there
+  [ -e "$config" ] || echo '[waydroid]' >"$config"
+  awk -v kind="$1" -v ota="$2" -v date="$3" '
+    $1 == kind "_ota" || $1 == kind "_datetime" { next }
+    { print }
+    $0 == "[waydroid]" { print kind "_ota = " ota; print kind "_datetime = " date }' "$config" >"$config.new"
+  mv "$config.new" "$config"
 }
 
-download_android() { # $1: VANILLA or GAPPS
-  local kind channel entry file total=0 finished=0 kinds=() folder
+# Both versions have the same images, so the lists and the fixed files are all that changes between them.
+set_lists() { # $1: where the lists should come from, $2: only change those that come from here
+  local kind ota
+  for kind in vendor system; do
+    ota=$(config_value ${kind}_ota)
+    case $ota in
+    "${2:-}"?*) set_list $kind "$1/$kind/${ota##*/"$kind"/}" "$(config_value ${kind}_datetime)" ;;
+    esac
+  done
+}
+
+# Waydroid can fail here, for example because it wants to read the lists itself. The fixed files only come or go after
+# this, so Android is still the version that it was.
+set_up() { # $1: the address of its list before, or nothing if it's new, then what Waydroid should do
+  if waydroid "${@:2}" && [ -e "$waydroid/waydroid_base.prop" ]; then return; fi
+  [ -z "$1" ] || set_lists "${1%/system/*}"
+  fail "Waydroid couldn't set Android up"
+}
+
+download_android() { # $1: apklander, original, or nothing if it should stay as it is, $2: VANILLA or GAPPS
+  local version=$1 before same='' channels kind have channel entry file total=0 finished=0 space needed=0 kinds=() folder
   local -A ota date sum size url
   exec 9>/run/lock/apklander-download
   flock -n 9 || fail "Android is already being downloaded"
@@ -285,11 +378,41 @@ download_android() { # $1: VANILLA or GAPPS
     fi
   done
 
+  before=$(config_value system_ota)
+  if [ -z "$version" ]; then
+    version=original
+    if [ -z "$before" ] || has_fixes; then version=apklander; fi
+  fi
+  if [ "$version" = apklander ]; then
+    channels=$ours/$fixes_number
+    download_fixes
+    if fit "$fixes/versions"; then same=1; fi
+    # Android can't go back to an older version of itself.
+    for kind in vendor system; do
+      have=$(config_value ${kind}_datetime)
+      if [ -e "$waydroid/images/$kind.img" ] && [[ $have =~ ^[0-9]+$ ]] &&
+        awk -v have="$have" -v key=${kind}_datetime '$1 == key && $2 >= have { exit 1 }' "$fixes/versions"; then
+        echo "apklander-setup: Waydroid has a newer Android than the one that APKLander's version is for" >&2
+        exit 4
+      fi
+    done
+  else
+    channels=$original
+    if has_fixes; then same=1; fi
+  fi
+  # With the same images, nothing else has to be downloaded, not even the lists.
+  if [ -n "$same" ] && [[ $before == */"$2.json" ]] && [ -e "$waydroid/waydroid_base.prop" ] &&
+    [ -e "$waydroid/images/vendor.img" ] && [ -e "$waydroid/images/system.img" ]; then
+    set_lists "$channels"
+    set_up "$before" upgrade --offline
+    return
+  fi
+
   # The large one comes last, because the first one is unpacked before it.
   for kind in vendor system; do
     case $kind in
     vendor) ota[$kind]=$channels/vendor/waydroid_x86_64/MAINLINE.json ;;
-    system) ota[$kind]=$channels/system/lineage/waydroid_x86_64/$1.json ;;
+    system) ota[$kind]=$channels/system/lineage/waydroid_x86_64/$2.json ;;
     esac
     channel=$(curl -fsSL --connect-timeout 10 --max-time 60 --retry 5 "${ota[$kind]}") || exit 3
     # The newest version is the first one.
@@ -298,18 +421,34 @@ download_android() { # $1: VANILLA or GAPPS
     date[$kind]=$(value datetime) sum[$kind]=$(value id) size[$kind]=$(value size) url[$kind]=$(value url)
     [[ ${date[$kind]} =~ ^[0-9]+$ && ${sum[$kind]} =~ ^[0-9a-f]{64}$ && ${size[$kind]} =~ ^[0-9]+$ && ${url[$kind]} =~ ^https:// ]] ||
       fail "${ota[$kind]} isn't as expected"
-    if [ ! -e "$waydroid/images/$kind.img" ] || [ "$(config_value ${kind}_ota)" != "${ota[$kind]}" ] ||
+    # The same Android can be on both lists. The name of a list's file says whether it's for the one with Google's apps.
+    have=$(config_value ${kind}_ota)
+    if [ ! -e "$waydroid/images/$kind.img" ] || [ "${have##*/}" != "${ota[$kind]##*/}" ] ||
       [ "$(config_value ${kind}_datetime)" != "${date[$kind]}" ]; then
       kinds+=("$kind")
       ((total += size[$kind]))
+      # An image has up to 2.3 times the size of its download, and takes the place of the old one. This can come out a
+      # little too large, because the first download is deleted before the second one begins.
+      ((needed += size[$kind] * 33 / 10))
+      have=$(size_of "$waydroid/images/$kind.img")
+      if [ "$have" -gt $((size[$kind] * 23 / 10)) ]; then have=$((size[$kind] * 23 / 10)); fi
+      ((needed -= have)) || true
     fi
   done
 
   mkdir -p "$downloads" "$waydroid/images" "${progress%/*}"
-  # Parts of other versions.
+  space=$(df --output=avail -B 1 "$waydroid" | tail -n 1)
   for file in "$downloads"/*; do
-    case $file in */"${sum[vendor]}" | */"${sum[system]}") ;; *) rm -f "$file" ;; esac
+    case $file in
+    */"${sum[vendor]}" | */"${sum[system]}") ((space += $(size_of "$file"))) ;;
+    # Parts of other versions.
+    *) rm -f "$file" ;;
+    esac
   done
+  if [ "$space" -lt "$needed" ]; then
+    echo "apklander-setup: this needs $((needed / 1000000)) MB of free space on the disk with $waydroid" >&2
+    exit 5
+  fi
   for kind in "${kinds[@]}"; do
     file=$downloads/${sum[$kind]}
     printf '%s %s\n%s\n' $finished $total "$file" >"$progress.new"
@@ -327,17 +466,14 @@ download_android() { # $1: VANILLA or GAPPS
     printf '%s %s\n\n' $finished $total >"$progress.new"
     mv "$progress.new" "$progress"
     unzip -qo "$file" "$kind.img" -d "$waydroid/images"
-    [ -e "$config" ] || echo '[waydroid]' >"$config"
-    awk -v kind="$kind" -v ota="${ota[$kind]}" -v date="${date[$kind]}" '
-      $1 == kind "_ota" || $1 == kind "_datetime" { next }
-      { print }
-      $0 == "[waydroid]" { print kind "_ota = " ota; print kind "_datetime = " date }' "$config" >"$config.new"
-    mv "$config.new" "$config"
+    set_list "$kind" "${ota[$kind]}" "${date[$kind]}"
     rm "$file"
   done
+  for kind in vendor system; do
+    set_list $kind "${ota[$kind]}" "${date[$kind]}"
+  done
   # Waydroid sees that it has the newest images already, and only does the rest.
-  waydroid init -f -c $channels/system -v $channels/vendor -s "$1"
-  [ -e "$waydroid/waydroid_base.prop" ] || fail "Waydroid couldn't set Android up"
+  set_up "$before" init -f -c $channels/system -v $channels/vendor -s "$2"
   rm -r "$downloads"
 }
 
@@ -374,11 +510,19 @@ limit_cores() { # $1: number of cores, or 0
   fi
 }
 
+# YouTube's app refuses Android's usual decoder for VP9 by its name, so in APKLander's version it has another one.
+vp9_decoder() {
+  case " ${files[*]} " in
+  *" $fixes_list "*) echo OMX.google.vpx.decoder ;;
+  *) echo OMX.google.vp9.decoder ;;
+  esac
+}
+
 # Apps ask Android which videos it can play. For VP9, which is what YouTube uses above 1080p, it says 2048x2048 at most.
 # The decoder itself was built for up to 4096x3072, so more than that never works. The blocks have 16x16 pixels, and
 # their number per second is enough for 60 pictures.
 limit_video() { # $1: height
-  local size blocks speed
+  local size blocks speed decoder
   case $1 in
   1080) ;;
   1440) size=2560x2560 blocks=25600 speed=1000000 ;;
@@ -387,6 +531,7 @@ limit_video() { # $1: height
   esac
   [ -s "$list" ] || fail "APKLander isn't set up in Android yet"
   mapfile -t files < <(grep -vxF "$video_limit" "$list")
+  decoder=$(vp9_decoder)
   if [ "$1" != 1080 ]; then
     # The daemon looks for the first comment.
     cat >"$tmp/video.xml" <<EOF
@@ -394,7 +539,7 @@ limit_video() { # $1: height
 <!-- apklander-video $1 -->
 <MediaCodecs>
     <Decoders>
-        <MediaCodec name="OMX.google.vp9.decoder" type="video/x-vnd.on2.vp9" update="true">
+        <MediaCodec name="$decoder" type="video/x-vnd.on2.vp9" update="true">
             <Limit name="size" min="2x2" max="$size" />
             <Limit name="block-count" range="1-$blocks" />
             <Limit name="blocks-per-second" range="1-$speed" />
@@ -430,9 +575,11 @@ esac
 [ "$(id -u)" = 0 ] || fail "this needs root"
 
 if [ "$command" = download ]; then
-  case ${1:-} in vanilla | gapps) ;; *) usage 2 ;; esac
+  [[ ${1:-} =~ ^((apklander|original)-)?(vanilla|gapps)$ ]] || usage 2
   trap 'rm -f "$progress"' EXIT
-  download_android "${1^^}"
+  download_android "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]^^}"
+  # The fixed files come and go with APKLander's version. If nothing of APKLander is in Android yet, "install" follows.
+  "$0" update
   exit
 fi
 if [ "$command" = cores ]; then
@@ -467,6 +614,7 @@ if [ "$command" = remove ]; then
     systemctl --user --machine="$user@.host" stop apklander.service 2>/dev/null || true
   done || true
   rm -rf "$downloads"
+  set_lists "$original" "$ours/"
 fi
 need_waydroid
 had_translator=
@@ -490,6 +638,8 @@ fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 if [ "$command" != remove ]; then
+  installed_fixes >"$tmp/old"
+  echo "$video_limit" >>"$tmp/old"
   [ "$translator" != download ] || translator=$(download_translator)
   put 644 "$bridge/bridge.jar" framework/apklander-bridge.jar
   put 644 "$bridge/libbridge.so" lib64/libapklander-bridge.so
@@ -497,10 +647,15 @@ if [ "$command" != remove ]; then
   put 644 "$bridge/apklander.rc" etc/init/apklander.rc
   put 644 "$bridge/google-id.sh" etc/apklander/google-id.sh
   put 644 "$bridge/vintf.xml" vendor/etc/vintf/manifest/apklander.xml
-  if grep -qsxF "$video_limit" "$list"; then files+=("$video_limit"); fi
+  ! has_fixes || put_fixes
+  # If this is for the decoder of the other version, the daemon makes a new one before it starts Android.
+  if grep -qsxF "$video_limit" "$list" && grep -qsF "\"$(vp9_decoder)\"" "$overlay/$video_limit"; then
+    files+=("$video_limit")
+  fi
   [ -z "$translator" ] || put_translator "$translator"
   if [ -n "$keep_translator" ]; then
-    mapfile -t -O ${#files[@]} files <"$list"
+    # The rest of the list, except for the fixed files and the limit for videos, which don't always stay.
+    mapfile -t -O ${#files[@]} files < <(grep -vxF -f "$tmp/old" "$list")
   fi
 fi
 finish_files

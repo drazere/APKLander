@@ -5,6 +5,8 @@
   bash,
   coreutils,
   curl,
+  diffutils,
+  findutils,
   gawk,
   gnugrep,
   gnused,
@@ -19,6 +21,8 @@ let
     bash
     coreutils
     curl
+    diffutils
+    findutils
     gawk
     gnugrep
     gnused

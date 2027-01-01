@@ -74,7 +74,7 @@ cargo build --locked --release --package apklander
 packaging/install %{buildroot} target/release/apklander apklander-bridge-%{version}
 %cmake_install
 # Fedora's Waydroid only downloads Android for administrators.
-sed -i 's/|download@(vanilla|gapps)//' %{buildroot}%{_datadir}/polkit-1/rules.d/io.github.drazere.APKLander.rules
+sed -i 's/|download@((apklander|original)-)?(vanilla|gapps)//' %{buildroot}%{_datadir}/polkit-1/rules.d/io.github.drazere.APKLander.rules
 ! grep -q 'gapps' %{buildroot}%{_datadir}/polkit-1/rules.d/io.github.drazere.APKLander.rules
 
 %check

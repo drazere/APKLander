@@ -25,6 +25,10 @@ from pathlib import Path
 SCRIPT = Path(os.environ.get("APKLANDER_SETUP", Path(__file__).with_name("apklander-setup")))
 WAYDROID = Path("/var/lib/waydroid")
 DATES = {"system": 1790000002, "vendor": 1790000001}
+ORIGINAL = "https://ota.waydro.id"
+OURS = "https://drazere.github.io/waydroid/1"
+OVERLAY = WAYDROID / "overlay"
+CACHE = Path("/var/cache/apklander/waydroid-1")
 SLOW, FAST = 200_000, 6_000_000
 
 FAKE_CURL = """#!/bin/sh
@@ -39,8 +43,19 @@ exec "$TEST_CURL" "$@"
 
 FAKE_WAYDROID = """#!/bin/sh
 echo "$@" >> /run/waydroid-calls
-if [ -e /var/lib/waydroid/images/system.img ]; then touch /var/lib/waydroid/waydroid_base.prop; fi
+[ ! -e /run/waydroid-fails ] || exit 1
+cd /var/lib/waydroid
+[ -e images/system.img ] || exit 0
+grep -qx '.properties.' waydroid.cfg || echo '[properties]' >> waydroid.cfg
+sed -n '/^.properties.$/,$ s/ = /=/p' waydroid.cfg > waydroid_base.prop
 """
+
+# What comes on top of Android in APKLander's version of Waydroid: file in Android's /system or /vendor, and its rights.
+FIXES = {
+    "system/lib64/libstagefright.so": 0o644,
+    "vendor/bin/limit_pid_max.sh": 0o755,
+    "vendor/etc/media_codecs_google_video.xml": 0o644,
+}
 
 
 def image(kind, size):
@@ -52,15 +67,28 @@ def image(kind, size):
     return contents, file.getvalue()
 
 
+def fixes():
+    """The file with the fixes, like in the releases of github.com/drazere/waydroid."""
+    file = io.BytesIO()
+    with zipfile.ZipFile(file, "w") as archive:
+        folder = "waydroid-apklander-1"
+        archive.writestr(f"{folder}/versions", "".join(f"{kind}_datetime {DATES[kind]} {kind}.zip\n" for kind in DATES))
+        for name in FIXES:
+            archive.writestr(f"{folder}/{name}", f"fixed {name}")
+    return file.getvalue()
+
+
 class Servers:
     """SourceForge's servers. "rates" says how many bytes each sends per second."""
 
     def __init__(self, system_size):
         self.images = {"system": image("system", system_size), "vendor": image("vendor", 500_000)}
+        self.fixes = fixes()
         self.rates = {}
         self.cut_after = None  # Bytes, after which a connection ends
         self.answer = lambda name, start: None  # Something else than the file: a status and a text
         self.change = lambda name, data: data
+        self.lists = 0  # How often someone wanted to read one
         self.sent = {}
         self.starts = []
         servers = self
@@ -79,8 +107,11 @@ class Servers:
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
 
     def serve(self, request):
-        if request.path.startswith("/ota.waydro.id/"):
-            kind = request.path.split("/")[2]
+        if request.path == "/github.com/drazere/waydroid/releases/download/apklander-1/waydroid-apklander-1.zip":
+            return self.reply(request, 200, self.fixes)
+        if request.path.startswith(("/ota.waydro.id/", "/drazere.github.io/waydroid/1/")):
+            self.lists += 1
+            kind = "system" if "/system/" in request.path else "vendor"
             file = self.images[kind][1]
             entry = {
                 "datetime": DATES[kind],
@@ -122,34 +153,58 @@ class Servers:
         request.end_headers()
         request.wfile.write(text)
 
-    def start(self, version="gapps"):
+    def start(self, *arguments):
         environment = os.environ | {"TEST_PORT": str(self.http.server_port)}
+        arguments = arguments or ("download", "original-gapps")
         return subprocess.Popen(
-            [SCRIPT, "download", version], env=environment, stderr=subprocess.PIPE, text=True, start_new_session=True
+            [os.environ["TEST_SCRIPT"], *arguments], env=environment, stderr=subprocess.PIPE, text=True, start_new_session=True
         )
 
-    def download(self, status=0):
-        process = self.start()
+    def run(self, *arguments, status=0):
+        process = self.start(*arguments)
         log = process.communicate()[1]
         assert process.returncode == status, f"ended with {process.returncode}:\n{log}"
         return log
 
-    def check(self):
+    def download(self, version="original-gapps", status=0):
+        return self.run("download", version, status=status)
+
+    def check(self, source=ORIGINAL):
         """Everything is where Waydroid expects it, and nothing else is left."""
         for kind, (contents, _) in self.images.items():
             assert (WAYDROID / f"images/{kind}.img").read_bytes() == contents, f"{kind}.img is different"
-        config = (WAYDROID / "waydroid.cfg").read_text().splitlines()
-        assert config[0] == "[waydroid]"
-        assert sorted(config[1:]) == [
-            "system_datetime = 1790000002",
-            "system_ota = https://ota.waydro.id/system/lineage/waydroid_x86_64/GAPPS.json",
-            "vendor_datetime = 1790000001",
-            "vendor_ota = https://ota.waydro.id/vendor/waydroid_x86_64/MAINLINE.json",
-        ], config
-        call = "init -f -c https://ota.waydro.id/system -v https://ota.waydro.id/vendor -s GAPPS"
-        assert Path("/run/waydroid-calls").read_text().splitlines()[-1] == call
+        check_config(source)
+        assert calls()[-1] == f"init -f -c {source}/system -v {source}/vendor -s GAPPS", calls()
         assert not (WAYDROID / "apklander-download").exists()
         assert not Path("/run/apklander/download").exists()
+
+
+def check_config(source):
+    config = (WAYDROID / "waydroid.cfg").read_text().splitlines()
+    assert config[0] == "[waydroid]"
+    assert sorted(config[1 : config.index("[properties]")]) == [
+        "system_datetime = 1790000002",
+        f"system_ota = {source}/system/lineage/waydroid_x86_64/GAPPS.json",
+        "vendor_datetime = 1790000001",
+        f"vendor_ota = {source}/vendor/waydroid_x86_64/MAINLINE.json",
+    ], config
+
+
+def calls():
+    """What Waydroid was asked to do."""
+    file = Path("/run/waydroid-calls")
+    return file.read_text().splitlines() if file.exists() else []
+
+
+def check_fixes(are_there):
+    """Android has all of the fixed files, or none of them, and APKLander's own in either case."""
+    for name, mode in FIXES.items():
+        file = OVERLAY / name
+        assert file.exists() == are_there, f"{name} {'is missing' if are_there else 'is still there'}"
+        if are_there:
+            assert file.read_text() == f"fixed {name}" and file.stat().st_mode & 0o777 == mode, name
+    assert (OVERLAY / "system/etc/apklander/waydroid").exists() == are_there
+    assert (OVERLAY / "system/etc/init/apklander.rc").exists()
 
 
 def test_fastest():
@@ -251,7 +306,7 @@ def test_damaged_everywhere():
     servers.change = lambda name, data: data[:-5000] + bytes(5000)
     log = servers.download(status=1)
     assert "the downloaded file is damaged\n" in log
-    assert not Path("/run/waydroid-calls").exists()
+    assert not calls()
     assert not list((WAYDROID / "images").iterdir())
 
 
@@ -288,6 +343,153 @@ def test_already_there():
     assert "[properties]\nro.test = 1\n" in config.read_text()
 
 
+def test_first_download():
+    """Who has no Android yet gets APKLander's version, and removing APKLander leaves an ordinary Waydroid."""
+    servers = Servers(3_000_000)
+    servers.rates = {"default": FAST}
+    servers.download("gapps")
+    servers.check(OURS)
+    assert not OVERLAY.exists()
+    servers.run("install")
+    check_fixes(True)
+
+    # Nothing is left to do. Only the list of files is written each time.
+    def state():
+        files = [file for file in WAYDROID.rglob("*") if file.is_file() and file.name != "apklander-files"]
+        return {file: file.stat().st_mtime_ns for file in files}
+
+    before, count = state(), len(calls())
+    servers.run("update")
+    assert state() == before and len(calls()) == count, calls()
+    servers.run("remove")
+    assert not [file for file in OVERLAY.rglob("*") if file.is_file()]
+    check_config(ORIGINAL)
+
+
+def test_switching():
+    """Both versions have the same images, so only the fixes are downloaded, and after that it needs no internet."""
+    servers = Servers(3_000_000)
+    servers.rates = {"default": FAST}
+    servers.download()
+    servers.run("install")
+    servers.run("video", "2160")
+    check_fixes(False)
+    limit = OVERLAY / "vendor/etc/media_codecs_shaping.xml"
+    assert '"OMX.google.vp9.decoder"' in limit.read_text()
+    servers.starts.clear()
+    servers.lists = 0
+
+    servers.download("apklander-gapps")
+    assert not servers.starts and not servers.lists, servers.starts
+    assert calls()[-1] == "upgrade --offline", calls()
+    check_config(OURS)
+    check_fixes(True)
+    # The daemon makes the new one.
+    assert not limit.exists()
+    servers.run("video", "2160")
+    assert '"OMX.google.vpx.decoder"' in limit.read_text()
+    servers.run("update")
+    assert limit.exists()
+
+    # It stays like that if nobody says which version it should be.
+    servers.download("gapps")
+    check_config(OURS)
+    servers.http.shutdown()
+    servers.http.server_close()
+    servers.download("original-gapps")
+    assert calls()[-1] == "upgrade --offline", calls()
+    check_config(ORIGINAL)
+    check_fixes(False)
+    assert not limit.exists()
+    servers.download("apklander-gapps")
+    check_config(OURS)
+    check_fixes(True)
+
+
+def test_waydroid_fails():
+    """If Waydroid fails, Android stays the version that it was, and the next try goes on from there."""
+    servers = Servers(3_000_000)
+    servers.rates = {"default": FAST}
+    fails = Path("/run/waydroid-fails")
+    fails.touch()
+    servers.download("gapps", status=1)
+    fails.unlink()
+    servers.starts.clear()
+    servers.download("gapps")
+    servers.check(OURS)
+    assert not servers.starts, servers.starts
+    servers.run("install")
+
+    for version, old, new in [("original-gapps", OURS, ORIGINAL), ("apklander-gapps", ORIGINAL, OURS)]:
+        fails.touch()
+        servers.download(version, status=1)
+        check_config(old)
+        check_fixes(old == OURS)
+        fails.unlink()
+        servers.download(version)
+        check_config(new)
+        check_fixes(new == OURS)
+
+    # The same with other images, which are the new ones after this.
+    servers.download("original-gapps")
+    config = WAYDROID / "waydroid.cfg"
+    config.write_text(config.read_text().replace("GAPPS", "VANILLA"))
+    fails.touch()
+    servers.download("apklander-gapps", status=1)
+    assert {kind for kind, *_ in servers.starts} == {"system"}, servers.starts
+    check_config(ORIGINAL)
+    check_fixes(False)
+
+
+def test_fixes_stay():
+    """Without the downloaded copy, the fixed files stay as long as they are for the Android that is there."""
+    servers = Servers(3_000_000)
+    servers.rates = {"default": FAST}
+    servers.download("gapps")
+    servers.run("install")
+    # As if the translator had been installed, and its downloaded copy was deleted too.
+    translator = OVERLAY / "system/lib64/libndk_translation.so"
+    translator.write_text("translator")
+    with open(WAYDROID / "apklander-files", "a") as file:
+        file.write("lib64/libndk_translation.so\n")
+    CACHE.rename("/var/cache/apklander/elsewhere")
+    servers.run("update")
+    check_fixes(True)
+    config = WAYDROID / "waydroid.cfg"
+    config.write_text(config.read_text().replace("= 1790000002", "= 1790000009"))
+    assert "stays without them" in servers.run("update")
+    check_fixes(False)
+    assert translator.exists()
+
+
+def test_newer():
+    """APKLander's version doesn't replace an Android that is newer than it."""
+    servers = Servers(3_000_000)
+    servers.rates = {"default": FAST}
+    servers.download()
+    config = WAYDROID / "waydroid.cfg"
+    config.write_text(config.read_text().replace("= 1790000001", "= 1790000009"))
+    before, count = config.read_text(), len(calls())
+    assert "has a newer Android" in servers.download("apklander-gapps", status=4)
+    assert config.read_text() == before and len(calls()) == count
+
+
+def test_damaged_fixes():
+    """Other files than the expected ones are never used."""
+    servers = Servers(3_000_000)
+    servers.fixes = servers.fixes[:-10] + bytes(10)
+    servers.download("gapps", status=1)
+    assert not CACHE.exists() and not servers.starts and not calls()
+
+
+def test_full_disk():
+    """It says so before the download if there isn't enough space."""
+    servers = Servers(20_000_000)
+    subprocess.run(["mount", "-o", "remount,size=40m", "/var/lib"], check=True)
+    assert "needs 67 MB of free space" in servers.download(status=5)
+    assert not servers.starts and not calls()
+
+
 def test_own_images():
     """Images that the distribution or the user has put in place are used, without a download."""
     servers = Servers(1000)
@@ -296,14 +498,14 @@ def test_own_images():
     for name in ["system.img", "vendor.img"]:
         (folder / name).touch()
     servers.download()
-    assert Path("/run/waydroid-calls").read_text() == "init -f\n"
+    assert calls() == ["init -f"], calls()
     assert not servers.starts
 
 
 def run(name):
     """Runs one test. This is root in a namespace of its own already."""
     # The last one is where Android would be seen running.
-    for folder in ["/var/lib", "/run", "/etc", "/sys/fs/cgroup"]:
+    for folder in ["/var/lib", "/var/cache", "/run", "/etc", "/sys/fs/cgroup"]:
         subprocess.run(["mount", "-t", "tmpfs", "tmpfs", folder], check=True)
     Path("/run/lock").mkdir()
     subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
@@ -312,7 +514,16 @@ def run(name):
         for tool, text in {"curl": FAKE_CURL, "waydroid": FAKE_WAYDROID}.items():
             Path(tools, tool).write_text(text)
             Path(tools, tool).chmod(0o755)
+        # Like a package does it, and with the checksum of the test's own file.
+        script, bridge = Path(tools, "apklander-setup"), Path(tools, "bridge")
+        text = SCRIPT.read_text().replace("@bridge@", str(bridge))
+        script.write_text(re.sub("(?m)^fixes_sha256=.*", f"fixes_sha256={hashlib.sha256(fixes()).hexdigest()}", text))
+        script.chmod(0o755)
+        bridge.mkdir()
+        for file in ["bridge.jar", "libbridge.so", "keyboard.apk", "apklander.rc", "google-id.sh", "vintf.xml"]:
+            (bridge / file).write_text(file)
         os.environ |= {"PATH": f"{tools}:{os.environ['PATH']}", "TEST_CURL": curl, "TEST_TOOLS": tools}
+        os.environ["TEST_SCRIPT"] = str(script)
         globals()[f"test_{name}"]()
 
 
