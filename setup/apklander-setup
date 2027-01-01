@@ -12,8 +12,9 @@
 # "install", "update", "remove" and "video" only change these, and only if needed:
 #   - files in /var/lib/waydroid/overlay, which Waydroid shows inside Android. It keeps a list of its files in
 #     /var/lib/waydroid/apklander-files
-#   - with an ARM translator, the lines about ARM in /var/lib/waydroid/waydroid.cfg. Waydroid then has to apply
-#     them, which "waydroid upgrade --offline" does. That stops Android if it's running
+#   - a line about memory in /var/lib/waydroid/waydroid.cfg, and with an ARM translator, the lines about ARM. Waydroid then
+#     has to apply them, which "waydroid upgrade --offline" does. That restarts Android if it's running, so "update"
+#     leaves it for the next time in that case
 #
 # "download" does what "waydroid init" does, but it goes on where an earlier try has stopped, and with the fastest of
 # several servers. It ends with 3 if it can't reach any of them.
@@ -46,6 +47,12 @@ translator_url=https://github.com/supremegamers/vendor_google_proprietary_ndk_tr
 
 # Android reads this after its own lists of decoders, so it can change what they say. Waydroid doesn't have this file.
 video_limit=vendor/etc/media_codecs_shaping.xml
+
+# Android ends apps when there is little memory. With the rule that Waydroid chose, it looks at the files that this whole
+# computer keeps in memory. It counts what other programs share twice, and doesn't see free swap, so it also ends the app
+# that is open while there is enough memory. Without the rule, it looks at how long programs have to wait for memory.
+memory_keys='^ro[.]lmk[.]use_minfree_levels[[:space:]]*='
+memory_property='ro.lmk.use_minfree_levels = false'
 
 arm_keys='^ro[.](product[.]cpu[.]abilist(32|64)?|dalvik[.]vm[.](native[.]bridge|isa[.]arm(64)?))[[:space:]]*='
 arm_properties='ro.product.cpu.abilist = x86_64,x86,arm64-v8a,armeabi-v7a,armeabi
@@ -166,9 +173,9 @@ download_translator() {
   echo "$cache"
 }
 
-set_arm_properties() { # $1: the lines for the [properties] section, or nothing
+set_properties() { # $1: which lines to replace in the [properties] section, $2: the new ones, or nothing
   local new
-  new=$(awk -v keys="$arm_keys" -v add="$1" '
+  new=$(awk -v keys="$1" -v add="$2" '
     $0 ~ keys { next }
     { print }
     /^\[properties\]$/ && add != "" { print add }' "$config")
@@ -176,8 +183,11 @@ set_arm_properties() { # $1: the lines for the [properties] section, or nothing
   if [ "$new" != "$(<"$config")" ]; then
     install -m 644 <(echo "$new") "$config.new"
     mv "$config.new" "$config"
-  elif [ "$(sort <<<"${1// = /=}")" = "$({ grep -E "$arm_keys" "$waydroid/waydroid_base.prop" || true; } | sort)" ]; then
+  elif [ "$(sort <<<"${2// = /=}")" = "$({ grep -E "$1" "$waydroid/waydroid_base.prop" || true; } | sort)" ]; then
     return # Waydroid has already applied them.
+  fi
+  if [ "$command" = update ] && grep -qsx 'populated 1' /sys/fs/cgroup/lxc.payload.waydroid/cgroup.events; then
+    return # Someone may be using it. This runs again before Waydroid's service starts.
   fi
   waydroid upgrade --offline
 }
@@ -494,11 +504,14 @@ if [ "$command" != remove ]; then
   fi
 fi
 finish_files
+keys=$memory_keys properties=
+[ "$command" = remove ] || properties=$memory_property
 if [ -n "$translator" ]; then
-  set_arm_properties "$arm_properties"
+  keys+="|$arm_keys" properties+=$'\n'$arm_properties
 elif [ -n "$had_translator" ] && [ -z "$keep_translator" ]; then
-  set_arm_properties ""
+  keys+="|$arm_keys"
 fi
+set_properties "$keys" "$properties"
 if ! grep -q '^mount_overlays = True$' "$config"; then
   echo "Waydroid doesn't use $overlay, because mount_overlays isn't True in $config" >&2
 fi

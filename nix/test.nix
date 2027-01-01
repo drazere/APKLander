@@ -166,6 +166,9 @@ testers.runNixOSTest {
         ]:
             assert re.search(f"^{line}", report, re.M), line
 
+    with subtest("Android uses the better rule for little memory"):
+        machine.succeed(f"{ANDROID} getprop ro.lmk.use_minfree_levels | grep -x false")
+
     with subtest("Fixed settings reach Android and can't be changed"):
         assert fixed_settings() == [
             "appearance.dark_mode", "apps.com.android.calculator2.internet", "devices.camera"
@@ -482,6 +485,15 @@ testers.runNixOSTest {
         machine.wait_until_fails(f"test -e {VIDEO}", timeout=30)
         machine.succeed(alice("apklander config performance.cores all"))
 
+    with subtest("Updating the package doesn't restart Android"):
+        config, applied = "/var/lib/waydroid/waydroid.cfg", "/var/lib/waydroid/waydroid_base.prop"
+        system = machine.succeed("pgrep -x system_server")
+        # As if it came from a version that didn't have this line.
+        machine.succeed(f"sed -i /use_minfree_levels/d {config} {applied}", "apklander-setup update")
+        machine.succeed(f"grep -x 'ro.lmk.use_minfree_levels = false' {config}")
+        machine.fail(f"grep use_minfree_levels {applied}")
+        assert machine.succeed("pgrep -x system_server") == system
+
     with subtest("After an update, an old bridge is explained"):
         # This is what an update looks like to the daemon until Android restarts.
         bridge = f"{OVERLAY}/framework/apklander-bridge.jar"
@@ -489,6 +501,7 @@ testers.runNixOSTest {
         machine.succeed("systemctl stop waydroid-container", "sleep 3")
         machine.fail("systemctl is-active waydroid-container")
         machine.succeed("systemctl start waydroid-container", "cp ${oldBridge}/bridge.jar " + bridge)
+        machine.succeed(f"grep -x ro.lmk.use_minfree_levels=false {applied}")
         machine.wait_until_succeeds(alice("apklander status") + " | grep -x 'Android is stopped'", timeout=60)
         # Whoever is waiting for something has to hear about it.
         output = machine.fail(alice("timeout 100 apklander add microg") + " 2>&1")
@@ -513,6 +526,7 @@ testers.runNixOSTest {
         machine.fail(f"test -e {OVERLAY}/etc/init/apklander.rc")
         machine.fail("test -e /var/lib/waydroid/overlay/vendor/etc")
         machine.fail("test -e /var/lib/waydroid/apklander-files")
-        machine.succeed("test -e /var/lib/waydroid/waydroid.cfg")
+        machine.succeed(f"test -e {config}")
+        machine.fail(f"grep use_minfree_levels {config} {applied}")
   '';
 }
