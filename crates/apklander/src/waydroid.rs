@@ -88,6 +88,54 @@ pub fn has_sound() -> bool {
     folder.is_none_or(|folder| folder.join("native").exists())
 }
 
+/// Which Waydroid people want. APKLander's has the same Android as the original, with some fixed files on top, which
+/// come from github.com/drazere/waydroid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Version {
+    Apklander,
+    Original,
+}
+
+impl Version {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Apklander => "apklander",
+            Self::Original => "original",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Apklander, Self::Original].into_iter().find(|version| version.name() == name)
+    }
+}
+
+/// Which Android Waydroid has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Downloaded {
+    pub version: Version,
+    /// Whether it's the one with Google's apps.
+    pub google: bool,
+}
+
+/// `None` before the first download.
+pub fn downloaded() -> Option<Downloaded> {
+    is_downloaded().then(|| which(&fs::read_to_string("/var/lib/waydroid/waydroid.cfg").unwrap_or_default()))
+}
+
+/// Waydroid remembers the list that Android came from. `apklander-setup` also looks at that.
+fn which(config: &str) -> Downloaded {
+    let list =
+        config.lines().find_map(|line| line.strip_prefix("system_ota")?.trim_start().strip_prefix('='));
+    let list = list.unwrap_or_default().trim();
+    Downloaded {
+        version: match list.starts_with("https://drazere.github.io/waydroid/") {
+            true => Version::Apklander,
+            false => Version::Original,
+        },
+        google: list.ends_with("/GAPPS.json"),
+    }
+}
+
 /// What runs ARM apps on other processors, if Android has that.
 pub fn arm_translator() -> Option<String> {
     let properties = fs::read_to_string("/var/lib/waydroid/waydroid_base.prop").ok()?;
@@ -234,9 +282,17 @@ const FIXED_IMAGES: [&str; 2] = ["/etc/waydroid-extra/images", "/usr/share/waydr
 
 /// Whether Android could be replaced with another version.
 pub fn check_replaceable() -> Result<()> {
-    if let Some(folder) = FIXED_IMAGES.iter().find(|folder| Path::new(folder).exists()) {
-        return Err(format!("Android comes from {folder} on this computer, so it can't be replaced").into());
+    match FIXED_IMAGES.iter().find(|folder| Path::new(folder).exists()) {
+        Some(folder) => {
+            Err(format!("Android comes from {folder} on this computer, so it can't be replaced").into())
+        }
+        None => Ok(()),
     }
+}
+
+/// Whether Android could be replaced with the one that has Google's apps, or with the one that doesn't.
+pub fn check_google_replaceable() -> Result<()> {
+    check_replaceable()?;
     // For the download, which is deleted afterwards, and for the new image being larger.
     check_space(3_000_000_000)
 }
@@ -257,20 +313,20 @@ fn check_space(needed: u64) -> Result<()> {
 }
 
 /// Downloads Android for the first time, and puts our part into it.
-pub fn download_android(google: bool, on_progress: impl Fn(Download)) -> Result<()> {
+pub fn download_android(wanted: Downloaded, on_progress: impl Fn(Download)) -> Result<()> {
     // Images of the computer's own are used as they are.
     if !FIXED_IMAGES.iter().any(|folder| Path::new(folder).exists()) {
-        check_space(if google { 4_500_000_000 } else { 3_500_000_000 })?;
+        check_space(if wanted.google { 4_500_000_000 } else { 3_500_000_000 })?;
     }
-    fetch(google, on_progress)?;
+    fetch(wanted, on_progress)?;
     if bridge_is_installed() { Ok(()) } else { set_up() }
 }
 
-/// Replaces Android with the version that has Google's apps, or with the one that doesn't. Apps and data stay. This
-/// stops Android, and nobody may start it before this has ended, which can take many minutes.
-pub fn replace_android(google: bool, on_progress: impl Fn(Download)) -> Result<()> {
+/// Replaces Android with another one. Apps and data stay. This stops Android, and nobody may start it before this has
+/// ended, which can take many minutes.
+pub fn replace_android(wanted: Downloaded, on_progress: impl Fn(Download)) -> Result<()> {
     container()?.call::<_, _, ()>("Stop", &true).map_err(|error| format!("can't stop Android: {error}"))?;
-    fetch(google, on_progress)
+    fetch(wanted, on_progress)
 }
 
 /// How much of Android has arrived, in bytes.
@@ -322,8 +378,8 @@ fn arrived(text: &str) -> Option<(u64, u64)> {
 }
 
 /// Our own service downloads it, because that needs root.
-fn fetch(google: bool, on_progress: impl Fn(Download)) -> Result<()> {
-    let version = if google { "gapps" } else { "vanilla" };
+fn fetch(wanted: Downloaded, on_progress: impl Fn(Download)) -> Result<()> {
+    let version = format!("{}-{}", wanted.version.name(), if wanted.google { "gapps" } else { "vanilla" });
     let name = format!("apklander-download@{version}.service");
     // On Fedora, this asks for the password of an administrator.
     start_service(&name, "apklander-download@.service", true).map_err(|error| {
@@ -357,6 +413,10 @@ fn fetch(google: bool, on_progress: impl Fn(Download)) -> Result<()> {
                           connection and try again. It goes on where it has stopped"
                             .into()
                     }
+                    4 => "Waydroid has a newer Android than the one that APKLander's version is for, so it stays \
+                          the original. That changes with one of the next versions of APKLander"
+                        .into(),
+                    5 => "There isn't enough free space on the disk with /var/lib/waydroid".into(),
                     _ => format!("Android couldn't be downloaded. To see why, run: journalctl -u {name}")
                         .into(),
                 });
@@ -607,6 +667,21 @@ mod tests {
         assert_eq!(speed(30, 15000), 0);
         assert_eq!(speed(32, 0), 0);
         assert_eq!(speed(34, 4000), 2000);
+    }
+
+    #[test]
+    fn knows_which_android_it_is() {
+        let config =
+            |list: &str| which(&format!("[waydroid]\nsystem_ota = {list}\nvendor_ota = x/GAPPS.json\n"));
+        let original = "https://ota.waydro.id/system/lineage/waydroid_x86_64";
+        let ours = "https://drazere.github.io/waydroid/1/system/lineage/waydroid_x86_64";
+        let is = |version, google| Downloaded { version, google };
+        assert_eq!(config(&format!("{original}/GAPPS.json")), is(Version::Original, true));
+        assert_eq!(config(&format!("{ours}/GAPPS.json")), is(Version::Apklander, true));
+        assert_eq!(config(&format!("{ours}/VANILLA.json")), is(Version::Apklander, false));
+        // With images of the computer's own.
+        assert_eq!(config("None"), is(Version::Original, false));
+        assert_eq!(which(""), is(Version::Original, false));
     }
 
     #[test]

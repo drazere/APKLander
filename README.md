@@ -37,6 +37,7 @@ layout and media keys. Apps made only for ARM phones run too, through a translat
 - The memory of each app, with a button to end it, and three levels of taking back memory that Android doesn't use
 - Apps that came with Android and have no use on a computer, like Android Auto, can be turned off
 - How many CPU cores Android may use, and whether apps may play VP9 videos in up to 4K
+- Android from [APKLander's version of Waydroid](#which-waydroid), which has fixes for sound and videos, or from the original
 
 ## Requirements and limits
 
@@ -44,7 +45,7 @@ layout and media keys. Apps made only for ARM phones run too, through a translat
 - A graphics card that Waydroid supports. NVIDIA's own driver doesn't work
 - About 1 GB to download Android, or 1.4 GB with Google Play
 - Apps that insist on a certified phone, such as many banking apps, won't work
-- YouTube's own app stops at 1080p, because it uses another decoder
+- With the original Waydroid, YouTube's own app stops at 1080p
 
 **Status:** early development, and actively worked on.
 
@@ -108,7 +109,7 @@ APKLander has a flake with a module, which also sets up Waydroid. See [APKLander
 
 1. Open **APKLander** from the app menu and press **Download Android…**, or run `apklander download`. That's needed once.
    If you already use Waydroid, APKLander uses the Android you have,
-   and adds the translator for ARM apps if there is none.
+   and adds the translator for ARM apps if there is none. You can [change it](#which-waydroid) to APKLander's version.
 2. Open the page **App stores** to add a store, or press **Install…** to install an app file.
 3. Open the app from your app menu.
 
@@ -134,6 +135,27 @@ To start Android at login, and not with the first app:
 ```sh
 systemctl --user enable apklander
 ```
+
+## Which Waydroid
+
+Waydroid itself comes from your distribution. You can choose where the Android in it comes from:
+
+| Name | What it is |
+|---|---|
+| `apklander` | [APKLander's version](https://github.com/drazere/waydroid), which is recommended and the default. The same Android as the original, with fixes that Waydroid doesn't have yet |
+| `original` | Android as the Waydroid project makes it |
+
+The fixes are for sound and videos that stop after a while, dots in dark parts of videos, apps that crash when they play a
+video, and YouTube's limit of 1080p. The one for sound that stops needs Linux 6.14 or newer.
+
+If you had Android before APKLander 0.1.5, you still have the original. To change it, use the panel's page **Waydroid**, or:
+
+```sh
+apklander waydroid apklander
+```
+
+`apklander waydroid original` changes it back, and `apklander waydroid` says which one you have. Your apps and their data
+stay, but close until Android has started again.
 
 ## App stores
 
@@ -225,9 +247,16 @@ sudo firewall-cmd --reload
 A video stays still and has no sound, often after you pause and play it or open another one, and only restarting Android
 helps. This is a [known problem in Waydroid](https://github.com/waydroid/waydroid/issues/2071). Android numbers everything
 it starts, and its sound and video services stop working once these numbers go above 65535. That can take a day, or less
-than 20 minutes. A [fix for Waydroid](https://github.com/waydroid/waydroid/pull/2485) has been proposed.
+than 20 minutes.
 
-Restarting Android helps until the numbers are that high again. It closes all Android apps:
+[APKLander's version of Waydroid](#which-waydroid) fixes this with Linux 6.14 or newer:
+
+```bash
+apklander waydroid apklander
+```
+
+With the original or an older Linux, restarting Android helps until the numbers are that high again. It closes all Android
+apps:
 
 ```bash
 apklander stop

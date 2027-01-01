@@ -28,7 +28,7 @@ use crate::{
     notifications::Reaction,
     packages::{self, Known, Package, Running},
     protocol::{AppAction, AppFile, Extra, Installed},
-    waydroid::{self, Download},
+    waydroid::{self, Download, Version},
 };
 
 pub const NAME: &str = "io.github.drazere.APKLander";
@@ -87,7 +87,8 @@ pub enum Command {
     },
     /// Download Android for the first time.
     Download {
-        /// The version with Google's apps.
+        version: Version,
+        /// With Google's apps.
         google: bool,
         reply: Reply<()>,
     },
@@ -139,11 +140,18 @@ pub enum Work {
     File { file: File, install: bool, reply: Reply<DescribedFile> },
     /// Download and install the newest version, or remove it.
     Extra { extra: Extra, add: bool, reply: Reply<()> },
+    /// Change which Waydroid Android comes from.
+    Version { version: Version, reply: Reply<()> },
 }
 
-/// Whether Android is "missing", "downloading", "stopped", "starting" or "running", and what went wrong if it should be
-/// running.
-pub type Status = (&'static str, String);
+pub struct Status {
+    /// Whether Android is "missing", "downloading", "stopped", "starting" or "running".
+    pub android: &'static str,
+    /// What went wrong if it should be running, or empty.
+    pub problem: String,
+    /// What is being downloaded or replaced, until the new Android runs. This is its name in `InstallProgress`, or empty.
+    pub changing: &'static str,
+}
 
 /// An app file and its icon, which is a PNG image.
 pub type DescribedFile = (AppFile, Vec<u8>);
@@ -246,6 +254,12 @@ fn extra(name: &str) -> fdo::Result<Extra> {
     Extra::from_name(name).ok_or_else(|| fdo::Error::InvalidArgs(format!("there is no {name:?}")))
 }
 
+fn version(name: &str) -> fdo::Result<Version> {
+    Version::from_name(name).ok_or_else(|| {
+        fdo::Error::InvalidArgs(format!("there is no {name:?}, only \"apklander\" and \"original\""))
+    })
+}
+
 fn describe((file, icon): DescribedFile) -> Dictionary {
     let installed = match file.installed {
         Installed::No => "no",
@@ -289,10 +303,18 @@ impl Service {
     }
 
     /// "android" is "stopped", "starting", "running", "missing" if it was never downloaded, or "downloading", also while
-    /// it's being replaced with another version. "problem" is a text for people, or empty.
+    /// it's being replaced with another one. "problem" is a text for people, or empty. "waydroid" says which Waydroid
+    /// Android comes from, like in `Download`, and is empty if there is none. "changing" is what is being downloaded or
+    /// replaced, until the new Android runs: the name that `InstallProgress` has for it, or empty.
     async fn status(&self) -> fdo::Result<Dictionary> {
-        let (android, problem) = self.ask(|reply| Command::Status { reply }).await?;
-        Ok(HashMap::from([("android", android.into()), ("problem", problem.into())]))
+        let Status { android, problem, changing } = self.ask(|reply| Command::Status { reply }).await?;
+        let waydroid = waydroid::downloaded().map_or("", |downloaded| downloaded.version.name());
+        Ok(HashMap::from([
+            ("android", android.into()),
+            ("problem", problem.into()),
+            ("waydroid", waydroid.into()),
+            ("changing", changing.into()),
+        ]))
     }
 
     /// Starts Android if it isn't running, without opening an app. `StatusChanged` tells how that goes.
@@ -300,11 +322,20 @@ impl Service {
         self.0.push(Command::StartAndroid);
     }
 
-    /// Downloads Android if it's "missing", sets it up and starts it. "google" chooses the version with Google's own Play
-    /// Store and services. `InstallProgress` tells how that goes, with the name "android", and so does
-    /// `DownloadProgress`.
-    async fn download(&self, google: bool) -> fdo::Result<()> {
-        self.ask(|reply| Command::Download { google, reply }).await
+    /// Downloads Android if it's "missing", sets it up and starts it. "google" chooses the one with Google's own Play
+    /// Store and services. "waydroid" is "apklander" for APKLander's version of Waydroid, which has some fixes, or
+    /// "original". `InstallProgress` tells how that goes, with the name "android", and so does `DownloadProgress`.
+    async fn download(&self, google: bool, waydroid: String) -> fdo::Result<()> {
+        let version = version(&waydroid)?;
+        self.ask(|reply| Command::Download { version, google, reply }).await
+    }
+
+    /// Changes to the other Waydroid, which is "apklander" or "original". That closes all apps and starts Android again.
+    /// Apps and their data stay. `InstallProgress` has the name "waydroid" for this, and there is only any if the two
+    /// have a different Android.
+    async fn change_waydroid(&self, name: String) -> fdo::Result<()> {
+        let version = version(&name)?;
+        self.ask(|reply| Command::Work(Work::Version { version, reply })).await
     }
 
     /// Lets Android sleep now, until something needs it. Fails while an app is open.
@@ -478,8 +509,8 @@ impl Service {
     #[zbus(signal)]
     async fn extras_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 
-    /// How much of an app's files Android has received. The name is the package, that of one of the `Extras`, or
-    /// "android" for the first download of Android itself.
+    /// How much of an app's files Android has received. The name is the package, that of one of the `Extras`, "android"
+    /// for the first download of Android itself, or "waydroid" for the one after `ChangeWaydroid`.
     #[zbus(signal)]
     async fn install_progress(emitter: &SignalEmitter<'_>, name: &str, percent: u32) -> zbus::Result<()>;
 
@@ -554,9 +585,27 @@ pub fn change_extra(name: &str, add: bool) -> Result<()> {
     ask(method, &name).map(drop)
 }
 
-pub fn download(google: bool) -> Result<()> {
+pub fn download(google: bool, version: Version) -> Result<()> {
     println!("Downloading Android…");
-    with_progress(|| ask("Download", &google).map(drop))
+    with_progress(|| ask("Download", &(google, version.name())).map(drop))
+}
+
+/// Asks the daemon to change which Waydroid Android comes from.
+pub fn change_version(version: Version) -> Result<()> {
+    let name = describe_version(version);
+    if waydroid::downloaded().is_some_and(|downloaded| downloaded.version == version) {
+        println!("Android already comes from {name}");
+        return Ok(());
+    }
+    println!("Changing to {name}. Android starts again for that…");
+    with_progress(|| ask("ChangeWaydroid", &version.name()).map(drop))
+}
+
+pub fn describe_version(version: Version) -> &'static str {
+    match version {
+        Version::Apklander => "APKLander's version of Waydroid",
+        Version::Original => "the original Waydroid",
+    }
 }
 
 /// Waits for something that downloads Android, and prints how much of it has arrived.

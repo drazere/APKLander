@@ -30,6 +30,7 @@ Then turn it on. This also sets up Waydroid and downloads Android if that wasn't
     settingsPanel = true;
     downloadAndroid = true;     # false: press "Download Android" in the panel when you want it
     googlePlay = false;         # true: download Android with Google's Play Store. Only for the first download
+    waydroid = "apklander";     # "original": without APKLander's fixes for Android. Only for the first download
 
     # Whatever is set here can't be changed in the panel. Everything else can.
     settings = {

@@ -46,6 +46,7 @@ qt_add_qml_module(apklander-settings
     qml/InputPage.qml
     qml/PrivacyPage.qml
     qml/PerformancePage.qml
+    qml/WaydroidPage.qml
     qml/FixedNote.qml
     qml/TimeZonePage.qml
     qml/AppIcon.qml

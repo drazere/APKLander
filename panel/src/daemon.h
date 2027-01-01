@@ -30,6 +30,10 @@ class Daemon : public QObject
     Q_PROPERTY(QString android READ android NOTIFY statusChanged)
     /// What is wrong, for people, or empty.
     Q_PROPERTY(QString problem READ problem NOTIFY statusChanged)
+    /// Which Waydroid Android comes from, "apklander" or "original". Empty if there is no Android yet.
+    Q_PROPERTY(QString waydroid READ waydroid NOTIFY statusChanged)
+    /// What is being downloaded or replaced, until the new Android runs: "android", "google-play", "waydroid" or empty.
+    Q_PROPERTY(QString changing READ changing NOTIFY statusChanged)
     /// Why the first download of Android failed, or empty.
     Q_PROPERTY(QString downloadProblem READ downloadProblem NOTIFY statusChanged)
     Q_PROPERTY(int cores READ cores CONSTANT)
@@ -49,7 +53,8 @@ class Daemon : public QObject
     Q_PROPERTY(QVariantMap extras READ extras NOTIFY extrasChanged)
     /// The number that Google knows this Android by, or empty.
     Q_PROPERTY(QString googleId READ googleId NOTIFY googleIdChanged)
-    /// How much of the downloads for them has arrived, from 0 to 1. "android" is Android itself.
+    /// How much of the downloads for them has arrived, from 0 to 1. "android" is the first download of Android itself,
+    /// and "waydroid" the one for changing to the other Waydroid.
     Q_PROPERTY(QVariantMap progress READ progress NOTIFY progressChanged)
     /// How much of Android has arrived, how fast that goes and how long it still takes, for people. Empty if nobody
     /// knows, or if it has all arrived.
@@ -70,6 +75,8 @@ public:
     QStringList fixed() const { return m_fixed; }
     QString android() const { return m_android; }
     QString problem() const { return m_problem; }
+    QString waydroid() const { return m_waydroid; }
+    QString changing() const { return m_changing; }
     QString downloadProblem() const { return m_downloadProblem; }
     static int cores() { return QThread::idealThreadCount(); }
     static bool hasBattery();
@@ -91,8 +98,10 @@ public:
     /// Asks the daemon for everything. The desktop starts it for this if it isn't running.
     Q_INVOKABLE void load();
     Q_INVOKABLE void startAndroid();
-    /// The first download of Android, on request with Google Play.
-    Q_INVOKABLE void download(bool google);
+    /// The first download of Android, on request with Google Play. The other argument is like `waydroid`.
+    Q_INVOKABLE void download(bool google, const QString &waydroid);
+    /// Replaces Android with that of the other Waydroid, which is called like in `waydroid`.
+    Q_INVOKABLE void changeWaydroid(const QString &name);
     /// Lets Android sleep now, or also moves its memory to swap.
     Q_INVOKABLE void sleep();
     Q_INVOKABLE void hibernate();
@@ -151,6 +160,8 @@ private:
     QVariantMap m_apps;
     QString m_android;
     QString m_problem;
+    QString m_waydroid;
+    QString m_changing;
     QString m_downloadProblem;
     QVariantMap m_extras;
     QString m_googleId;

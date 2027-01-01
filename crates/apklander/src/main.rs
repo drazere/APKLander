@@ -26,6 +26,7 @@ use std::{error::Error, process::ExitCode};
 
 use config::{APP_SETTINGS, Config, FIXED, SETTINGS, VIDEO};
 use dbus::Rest;
+use waydroid::Version;
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -36,9 +37,14 @@ Usage:
   apklander run [--notify] PACKAGE
                           Open an Android app, for example org.videolan.vlc.
                           --notify shows errors as a desktop notification
-  apklander download [--google-play]
+  apklander download [--google-play] [--original]
                           Download Android, which is needed once. --google-play chooses the version
-                          with Google's own Play Store and services
+                          with Google's own Play Store and services. --original leaves out APKLander's
+                          fixes for sound, videos and apps that crash
+  apklander waydroid      Say which Waydroid Android comes from
+  apklander waydroid apklander|original
+                          Change to APKLander's version of Waydroid, which has those fixes, or to the
+                          original. Apps and their data stay
   apklander install FILE...
                           Install or update apps from .apk, .xapk, .apks or .apkm files
   apklander add NAME      Download and install one of these, or update it:
@@ -73,8 +79,22 @@ fn main() -> ExitCode {
             dbus::open(package).inspect_err(|error| dbus::notify_error(package, error))
         }
         ["run", package] => dbus::open(package),
-        ["download"] => dbus::download(false),
-        ["download", "--google-play"] => dbus::download(true),
+        ["download", options @ ..]
+            if options.iter().all(|option| ["--google-play", "--original"].contains(option)) =>
+        {
+            let is_original = options.contains(&"--original");
+            let version = if is_original { Version::Original } else { Version::Apklander };
+            dbus::download(options.contains(&"--google-play"), version)
+        }
+        ["waydroid"] => match waydroid::downloaded() {
+            Some(downloaded) => {
+                println!("Android comes from {}", dbus::describe_version(downloaded.version));
+                Ok(())
+            }
+            None => Err(android::NOT_DOWNLOADED.into()),
+        },
+        ["waydroid", "apklander"] => dbus::change_version(Version::Apklander),
+        ["waydroid", "original"] => dbus::change_version(Version::Original),
         ["install", files @ ..] if !files.is_empty() => files.iter().try_for_each(|file| install(file)),
         ["add", name] => dbus::change_extra(name, true),
         ["remove", name] => dbus::change_extra(name, false),

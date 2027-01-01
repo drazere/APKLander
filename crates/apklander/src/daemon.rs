@@ -25,7 +25,7 @@ use crate::{
         self, CLIPBOARD, CORES, Config, DARK_MODE, FIXED, HIBERNATE_AFTER, NOTIFICATIONS, RIGHT_CLICK,
         SAVE_MEMORY, SETTINGS, SLEEP_AFTER, SLEEP_ON_BATTERY, STOP_AFTER, SYSTEM_APPS, VIDEO, Value,
     },
-    dbus::{self, AppInfo, Command, Commands, DescribedFile, Reply, Rest, Work},
+    dbus::{self, AppInfo, Command, Commands, DescribedFile, Reply, Rest, Status, Work},
     desktop::{self, Setting},
     files,
     hibernation::{Hibernation, Step, Times},
@@ -39,7 +39,7 @@ use crate::{
         RequestId, ToBridge, VERSION,
     },
     shrink::{self, Level, Shrinker},
-    waydroid::{self, Limit},
+    waydroid::{self, Downloaded, Limit, Version},
     wayland::Wayland,
     window::{Backend, Clip, Event, Key, KeyAction, Style, TouchPhase, WindowId},
 };
@@ -170,11 +170,30 @@ enum Request {
 }
 
 struct Replacement {
-    /// There was no Android before.
-    is_first: bool,
-    /// Whether it's the version with Google's apps.
-    google: bool,
+    change: Change,
+    wanted: Downloaded,
     reply: Reply<()>,
+}
+
+/// Why Android is downloaded.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// There is none yet.
+    First,
+    /// To add Google's apps, or to remove them.
+    GooglePlay,
+    /// To change between APKLander's version of Waydroid and the original.
+    Version,
+}
+
+impl Change {
+    fn name(self) -> &'static str {
+        match self {
+            Self::First => "android",
+            Self::GooglePlay => Extra::GooglePlay.name(),
+            Self::Version => "waydroid",
+        }
+    }
 }
 
 /// Tells whoever asked for it that Android can't do it.
@@ -182,6 +201,7 @@ fn give_up(work: Work, problem: &str) {
     match work {
         Work::File { reply, .. } => drop(reply.try_send(Err(problem.into()))),
         Work::Extra { reply, .. } => drop(reply.try_send(Err(problem.into()))),
+        Work::Version { reply, .. } => drop(reply.try_send(Err(problem.into()))),
     }
 }
 
@@ -419,8 +439,14 @@ impl Daemon {
                 self.set_android(Android::Downloading);
             }
             Outcome::Failed(problem) => {
+                // The other Waydroid may be what helps.
+                let changes: Vec<Work> =
+                    self.waiting.extract_if(.., |work| matches!(work, Work::Version { .. })).collect();
                 self.give_all_up(&problem);
                 self.set_android(Android::Stopped(Some(problem)));
+                for work in changes {
+                    self.work(work);
+                }
             }
         }
     }
@@ -432,7 +458,7 @@ impl Daemon {
         self.end_all(problem);
     }
 
-    fn download_android(&mut self, google: bool, reply: Reply<()>) {
+    fn download_android(&mut self, wanted: Downloaded, reply: Reply<()>) {
         match self.android {
             Android::Downloading => drop(reply.try_send(Err(DOWNLOADING.into()))),
             Android::NotDownloaded if waydroid::is_downloading() => {
@@ -440,10 +466,10 @@ impl Daemon {
                 self.start_android();
                 drop(reply.try_send(Err(DOWNLOADING.into())))
             }
-            Android::NotDownloaded => self.fetch_android(true, google, reply),
+            Android::NotDownloaded => self.fetch_android(Change::First, wanted, reply),
             // This can be the first thing that anyone asks for.
             Android::Stopped(_) | Android::Starting if !waydroid::is_downloaded() => {
-                self.fetch_android(true, google, reply)
+                self.fetch_android(Change::First, wanted, reply)
             }
             _ => drop(reply.try_send(Err("Android is already downloaded".into()))),
         }
@@ -485,16 +511,36 @@ impl Daemon {
         self.commands.announce("ExtrasChanged");
     }
 
-    /// Changes between the version of Android with Google's apps and the one without them, if that's possible.
+    /// Changes between APKLander's version of Waydroid and the original. Android doesn't have to run for that, because
+    /// it may be that it can't.
+    fn change_version(&mut self, version: Version, reply: Reply<()>) {
+        let answer = match (&self.android, waydroid::downloaded(), waydroid::check_replaceable()) {
+            (Android::Downloading, ..) => Err(DOWNLOADING.into()),
+            (_, None, _) => Err(NOT_DOWNLOADED.into()),
+            (_, Some(downloaded), _) if downloaded.version == version => Ok(()),
+            (_, _, Err(problem)) => Err(problem.to_string()),
+            // Another thread is busy with it, and would start it again in the middle of this.
+            (Android::Starting, ..) => {
+                self.waiting.push(Work::Version { version, reply });
+                return self.commands.announce("StatusChanged");
+            }
+            (_, Some(downloaded), Ok(())) => {
+                return self.fetch_android(Change::Version, Downloaded { version, ..downloaded }, reply);
+            }
+        };
+        let _ = reply.try_send(answer);
+    }
+
+    /// Changes between the Android with Google's apps and the one without them, if that's possible.
     fn change_google_play(&mut self, add: bool, reply: Reply<()>) {
         let extra = Extra::GooglePlay;
-        match (self.google, waydroid::check_replaceable()) {
+        match (self.google, waydroid::check_google_replaceable()) {
             // Android has only just started and will tell soon.
             (None, _) => self.waiting.push(Work::Extra { extra, add, reply }),
             (Some(google), _) if (google == Google::Play) == add => drop(reply.try_send(Ok(()))),
             (_, Err(problem)) => drop(reply.try_send(Err(problem.to_string()))),
             // Android itself removes microG when it finds Google's own services.
-            (_, Ok(())) if add => self.fetch_android(false, true, reply),
+            (_, Ok(())) if add => self.replace_google(true, reply),
             // The bridge has to clean up first. `Done` goes on with it.
             (_, Ok(())) => {
                 let request = self.request(Request::Extra { extra, add, started: false, reply });
@@ -504,20 +550,25 @@ impl Daemon {
         }
     }
 
-    /// Downloads Android, either for the first time or to replace it with another version.
-    fn fetch_android(&mut self, is_first: bool, google: bool, reply: Reply<()>) {
+    /// Both are there from either Waydroid, so that one stays.
+    fn replace_google(&mut self, google: bool, reply: Reply<()>) {
+        let version = waydroid::downloaded().map_or(Version::Original, |downloaded| downloaded.version);
+        self.fetch_android(Change::GooglePlay, Downloaded { version, google }, reply);
+    }
+
+    /// Downloads Android, either for the first time or to replace it with another one.
+    fn fetch_android(&mut self, change: Change, wanted: Downloaded, reply: Reply<()>) {
         self.end_all("Android is being replaced");
-        self.replacement = Some(Replacement { is_first, google, reply });
+        self.replacement = Some(Replacement { change, wanted, reply });
         self.set_android(Android::Downloading);
         let queue = self.commands.queue();
         std::thread::spawn(move || {
             let on_progress = |download| {
                 queue.push(Command::Progress { download, is_ours: true });
             };
-            let result = if is_first {
-                waydroid::download_android(google, on_progress)
-            } else {
-                waydroid::replace_android(google, on_progress)
+            let result = match change {
+                Change::First => waydroid::download_android(wanted, on_progress),
+                Change::GooglePlay | Change::Version => waydroid::replace_android(wanted, on_progress),
             };
             queue.push(Command::Replaced(result.map_err(|error| error.to_string())));
         });
@@ -537,9 +588,10 @@ impl Daemon {
     /// Android has said which kind of Google's services it has.
     fn google_known(&mut self, google: Google) {
         self.google = Some(google);
-        if let Some(Replacement { google: wanted, reply, .. }) = self.replacement.take() {
-            let is_done = (google == Google::Play) == wanted;
+        if let Some(Replacement { wanted, reply, .. }) = self.replacement.take() {
+            let is_done = (google == Google::Play) == wanted.google;
             let _ = reply.try_send(is_done.then_some(()).ok_or("Android is still the same version".into()));
+            self.commands.announce("StatusChanged");
         }
         for work in std::mem::take(&mut self.waiting) {
             self.work(work);
@@ -572,10 +624,11 @@ impl Daemon {
                 self.apply_settings();
             }
             Command::Work(work) if self.is_running() => self.work(work),
+            Command::Work(Work::Version { version, reply }) => self.change_version(version, reply),
             Command::Work(Work::Extra { extra: Extra::GooglePlay, add: true, reply })
                 if matches!(self.android, Android::NotDownloaded) =>
             {
-                self.download_android(true, reply)
+                self.download_android(Downloaded { version: Version::Apklander, google: true }, reply)
             }
             Command::Work(work) => {
                 self.waiting.push(work);
@@ -596,13 +649,16 @@ impl Daemon {
             Command::Progress { download, is_ours } => {
                 // Both may be watching the same one.
                 if is_ours == self.replacement.is_some() {
-                    let is_first = self.replacement.as_ref().is_none_or(|replacement| replacement.is_first);
-                    let name = if is_first { "android" } else { Extra::GooglePlay.name() };
-                    self.commands.install_progress(name, (download.done * 100 / download.total) as u32);
+                    let change =
+                        self.replacement.as_ref().map_or(Change::First, |replacement| replacement.change);
+                    let percent = (download.done * 100 / download.total) as u32;
+                    self.commands.install_progress(change.name(), percent);
                     self.commands.download_progress(download);
                 }
             }
-            Command::Download { google, reply } => self.download_android(google, reply),
+            Command::Download { version, google, reply } => {
+                self.download_android(Downloaded { version, google }, reply)
+            }
             Command::Downloaded => {
                 // Our own download also ends in this, but starts Android by itself.
                 if self.replacement.is_none() && matches!(self.android, Android::Downloading) {
@@ -614,13 +670,15 @@ impl Daemon {
             Command::StartAndroid => self.start_android(),
             Command::Rest { how, reply } => self.rest(how, reply),
             Command::Status { reply } => {
-                let _ = reply.try_send(Ok(match &self.android {
+                let (android, problem) = match &self.android {
                     Android::NotDownloaded => ("missing", NOT_DOWNLOADED.into()),
                     Android::Stopped(problem) => ("stopped", problem.clone().unwrap_or_default()),
                     Android::Starting => ("starting", String::new()),
                     Android::Downloading => ("downloading", String::new()),
                     Android::Running(_) => ("running", self.network_problem().into()),
-                }));
+                };
+                let changing = self.changing().map_or("", Change::name);
+                let _ = reply.try_send(Ok(Status { android, problem, changing }));
             }
             Command::Fixed { reply } => {
                 let _ = reply.try_send(Ok(self.config.fixed()));
@@ -906,6 +964,18 @@ impl Daemon {
                 self.send(&ToBridge::Extra { request, extra, add });
                 self.commands.announce("ExtrasChanged");
             }
+            Work::Version { version, reply } => self.change_version(version, reply),
+        }
+    }
+
+    /// Why Android is being downloaded or replaced, until the new one runs.
+    fn changing(&self) -> Option<Change> {
+        let is_waiting = || self.waiting.iter().any(|work| matches!(work, Work::Version { .. }));
+        match &self.replacement {
+            Some(replacement) => Some(replacement.change),
+            // Something else on this computer does it.
+            None if matches!(self.android, Android::Downloading) => Some(Change::First),
+            None => is_waiting().then_some(Change::Version),
         }
     }
 
@@ -925,11 +995,16 @@ impl Daemon {
             Extra::GooglePlay => self.google.map(|google| google == Google::Play),
         };
         let concerns = |replacement: &&Replacement| {
-            extra == Extra::GooglePlay && (replacement.google || !replacement.is_first)
+            extra == Extra::GooglePlay
+                && match replacement.change {
+                    Change::First => replacement.wanted.google,
+                    Change::GooglePlay => true,
+                    Change::Version => false,
+                }
         };
         let replacement = self.replacement.as_ref().filter(concerns);
         let is_removing = match replacement {
-            Some(replacement) => !replacement.google,
+            Some(replacement) => !replacement.wanted.google,
             None => extra == Extra::GooglePlay && self.is_changing(extra),
         };
         match installed {
@@ -1380,7 +1455,7 @@ impl Daemon {
                 Some(Request::App(reply)) => drop(reply.try_send(result.map(drop))),
                 Some(Request::GoogleId(reply)) => drop(reply.try_send(result)),
                 Some(Request::Extra { extra: Extra::GooglePlay, reply, .. }) if result.is_ok() => {
-                    self.fetch_android(false, false, reply)
+                    self.replace_google(false, reply)
                 }
                 Some(Request::Extra { reply, .. }) => {
                     let _ = reply.try_send(result.map(drop));

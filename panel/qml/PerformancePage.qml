@@ -132,7 +132,7 @@ FormCard.FormCardPage {
         }
     }
     FormCard.FormSectionText {
-        text: qsTr("This lets apps play VP9 videos above 1080p. YouTube's own app still stops at 1080p, because it uses another decoder. Apps notice a change the next time Android starts, so stop Android above when it suits you. The processor decodes these videos: 1440p takes about twice as much work as 1080p, and 4K about three times as much. If videos stutter, choose less. Android's decoder can't do 8K.")
+        text: qsTr("This lets apps play VP9 videos above 1080p.") + " " + (Daemon.waydroid === "original" ? qsTr("YouTube's own app still stops at 1080p, unless you choose APKLander's version on the page “Waydroid”.") + " " : "") + qsTr("Apps notice a change the next time Android starts, so stop Android above when it suits you. The processor decodes these videos: 1440p takes about twice as much work as 1080p, and 4K about three times as much. If videos stutter, choose less. Android's decoder can't do 8K.")
     }
     FormCard.FormHeader {
         title: qsTr("While no app is open")

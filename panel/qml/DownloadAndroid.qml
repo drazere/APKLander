@@ -12,7 +12,7 @@ Confirm {
     title: qsTr("Download Android?")
     action: qsTr("Download")
     actionIcon: "download-symbolic"
-    onConfirmed: Daemon.download(google.checked)
+    onConfirmed: Daemon.download(google.checked, original.checked ? "original" : "apklander")
 
     ColumnLayout {
         spacing: Kirigami.Units.largeSpacing
@@ -28,6 +28,27 @@ Confirm {
             wrapMode: Text.Wrap
             text: qsTr("It comes with a translator for apps that are made for ARM processors, which most are. The translator belongs to Google and isn't free software.")
         }
+        ColumnLayout {
+            spacing: 0
+            Controls.RadioButton {
+                Layout.fillWidth: true
+                checked: true
+                text: qsTr("APKLander's version of Waydroid (recommended)")
+            }
+            Controls.Label {
+                Layout.fillWidth: true
+                leftPadding: Kirigami.Units.gridUnit + Kirigami.Units.largeSpacing
+                wrapMode: Text.Wrap
+                opacity: 0.7
+                font: Fonts.small
+                text: qsTr("The same Android, with fixes for sound, videos and apps that crash.")
+            }
+            Controls.RadioButton {
+                id: original
+                Layout.fillWidth: true
+                text: qsTr("Original Waydroid")
+            }
+        }
         Controls.CheckBox {
             id: google
             Layout.fillWidth: true
@@ -38,7 +59,7 @@ Confirm {
             wrapMode: Text.Wrap
             opacity: 0.7
             font: Fonts.small
-            text: qsTr("You can also add Google Play or another app store later.")
+            text: qsTr("You can change both later, and also add another app store.")
         }
     }
 }

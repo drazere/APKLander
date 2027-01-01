@@ -74,6 +74,8 @@ void Daemon::setState(State state)
             m_extras.clear();
             m_android.clear();
             m_problem.clear();
+            m_waydroid.clear();
+            m_changing.clear();
             Q_EMIT settingsChanged();
             Q_EMIT appsChanged();
             Q_EMIT extrasChanged();
@@ -193,6 +195,8 @@ void Daemon::loadStatus()
         const auto status = qdbus_cast<QVariantMap>(reply.arguments().value(0));
         m_android = status.value(u"android"_s).toString();
         m_problem = status.value(u"problem"_s).toString();
+        m_waydroid = status.value(u"waydroid"_s).toString();
+        m_changing = status.value(u"changing"_s).toString();
         Q_EMIT statusChanged();
     });
 }
@@ -241,7 +245,7 @@ void Daemon::loadExtras()
 
 void Daemon::setProgress(const QString &name, uint percent)
 {
-    if (name == u"android"_s || m_extras.contains(name)) {
+    if (name == u"android"_s || name == u"waydroid"_s || m_extras.contains(name)) {
         m_progress.insert(name, percent / 100.0);
         Q_EMIT progressChanged();
     }
@@ -311,7 +315,14 @@ void Daemon::hibernate()
     call(u"Hibernate"_s, {});
 }
 
-void Daemon::download(bool google)
+void Daemon::changeWaydroid(const QString &name)
+{
+    m_downloadDetails.clear();
+    setProgress(u"waydroid"_s, 0);
+    ask(u"ChangeWaydroid"_s, {name}, this, [](const QDBusMessage &) {}, [this](const QString &error) { Q_EMIT failed(error); });
+}
+
+void Daemon::download(bool google, const QString &waydroid)
 {
     m_downloadDetails.clear();
     setProgress(u"android"_s, 0);
@@ -320,7 +331,7 @@ void Daemon::download(bool google)
         Q_EMIT statusChanged();
     };
     setProblem({});
-    ask(u"Download"_s, {google}, this, [](const QDBusMessage &) {}, setProblem);
+    ask(u"Download"_s, {google, waydroid}, this, [](const QDBusMessage &) {}, setProblem);
 }
 
 void Daemon::stopAndroid()

@@ -166,6 +166,10 @@ testers.runNixOSTest {
         ]:
             assert re.search(f"^{line}", report, re.M), line
 
+    with subtest("Images of the computer's own aren't replaced"):
+        assert machine.succeed(alice("apklander waydroid")) == "Android comes from the original Waydroid\n"
+        assert "can't be replaced" in machine.fail(alice("apklander waydroid apklander") + " 2>&1")
+
     with subtest("Android uses the better rule for little memory"):
         machine.succeed(f"{ANDROID} getprop ro.lmk.use_minfree_levels | grep -x false")
 

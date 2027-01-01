@@ -96,6 +96,19 @@ in
       '';
     };
 
+    waydroid = mkOption {
+      type = types.enum [
+        "apklander"
+        "original"
+      ];
+      default = "apklander";
+      description = ''
+        Which Android to download. That of APKLander's version of Waydroid has fixes for sound, videos and apps that
+        crash, and the original doesn't. This only matters for the first download. Later, the settings panel changes it
+        on its page "Waydroid".
+      '';
+    };
+
     settings = mkOption {
       default = { };
       description = ''
@@ -150,8 +163,9 @@ in
                 "2160p"
               ])
               ''
-                The highest quality of VP9 videos in apps. YouTube's own app stops at 1080p either way. More than `1080p`
-                takes more of the processor. Apps notice a change the next time Android starts.
+                The highest quality of VP9 videos in apps. With the original Waydroid, YouTube's own app stops at 1080p
+                either way. More than `1080p` takes more of the processor. Apps notice a change the next time Android
+                starts.
               '';
           performance.save_memory =
             setting
@@ -268,7 +282,7 @@ in
         unitConfig.ConditionPathExists = "!/var/lib/waydroid/waydroid_base.prop";
         path = [ waydroid ];
         script = ''
-          ${setup} download ${if cfg.googlePlay then "gapps" else "vanilla"}
+          ${setup} download ${cfg.waydroid}-${if cfg.googlePlay then "gapps" else "vanilla"}
           ${install}
         '';
         serviceConfig = {

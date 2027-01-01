@@ -78,6 +78,11 @@ Kirigami.ApplicationWindow {
                 text: qsTr("Turn off apps")
                 icon.name: "system-shutdown-symbolic"
                 page: "PartsPage"
+            },
+            Section {
+                text: qsTr("Waydroid")
+                icon.name: "smartphone-symbolic"
+                page: "WaydroidPage"
             }
         ]
     }

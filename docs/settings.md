@@ -82,8 +82,19 @@ Turn these apps on again before you remove APKLander, because they stay off othe
 ## Videos
 
 Apps can play VP9 videos in up to `1080p`, `1440p` or `2160p` (4K), which `performance.video` sets. The processor decodes
-them, so more takes more of it. Apps notice a change the next time Android starts. YouTube's own app stops at 1080p either
-way, because it uses another decoder.
+them, so more takes more of it. Apps notice a change the next time Android starts.
+
+YouTube's own app only goes above 1080p with [APKLander's version of Waydroid](../README.md#which-waydroid). If it was
+installed before, delete its data once in the panel, because it remembers what it could play.
+
+## Which Waydroid
+
+`apklander waydroid` says where Android comes from. `apklander waydroid apklander` changes to APKLander's version of
+Waydroid, and `apklander waydroid original` to the original. Android starts again for that, and apps and their data stay.
+Both have the same Android, so this only downloads 2 MB. If yours is older than the one APKLander's version is for, it's
+replaced too, which is a download of up to 1.4 GB.
+
+This isn't in the file with the settings, because everyone on the computer shares Android.
 
 ## The app menu
 

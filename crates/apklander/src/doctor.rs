@@ -12,7 +12,7 @@ use crate::{
     android::NOT_DOWNLOADED,
     config::Config,
     dbus,
-    waydroid::{self, State},
+    waydroid::{self, Downloaded, State, Version},
     wayland::Wayland,
 };
 
@@ -163,7 +163,12 @@ fn version() -> Finding {
             "Version {version} is older than {}.{}, so some things may not work",
             WAYDROID.0, WAYDROID.1
         )),
-        Some(_) => fine(format!("Version {version}")),
+        Some(_) => fine(match waydroid::downloaded() {
+            Some(Downloaded { version: Version::Apklander, .. }) => {
+                format!("Version {version}, with APKLander's fixes for Android")
+            }
+            _ => format!("Version {version}"),
+        }),
         None => note("It doesn't say which version it is"),
     }
 }
