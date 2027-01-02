@@ -5,7 +5,7 @@
 %global __provides_exclude_from ^%{_prefix}/lib/apklander/.*$
 
 Name:           apklander
-Version:        0.1.4
+Version:        0.1.5
 Release:        1%{?dist}
 Summary:        Android apps as normal Linux windows
 License:        GPL-3.0-or-later
@@ -116,6 +116,12 @@ fi
 %{_datadir}/mime/packages/io.github.drazere.APKLander.xml
 
 %changelog
+* Sat Jan 02 2027 drazere - 0.1.5-1
+- Let people choose between APKLander's version of Waydroid and the original
+- Draw title bars where the desktop doesn't, as on GNOME
+- Add "apklander doctor", which looks for the usual reasons for problems
+- Keep the open app when other programs use much memory
+
 * Tue Dec 29 2026 drazere - 0.1.4-1
 - Show how much memory each app uses, and end apps
 - Take back memory that Android doesn't use, in three levels

@@ -17,7 +17,7 @@
 }:
 stdenvNoCC.mkDerivation {
   pname = "apklander-setup";
-  version = "0.1.4";
+  version = "0.1.5";
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
