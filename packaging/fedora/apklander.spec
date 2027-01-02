@@ -5,7 +5,7 @@
 %global __provides_exclude_from ^%{_prefix}/lib/apklander/.*$
 
 Name:           apklander
-Version:        0.1.5
+Version:        0.1.6
 Release:        1%{?dist}
 Summary:        Android apps as normal Linux windows
 License:        GPL-3.0-or-later
@@ -116,6 +116,10 @@ fi
 %{_datadir}/mime/packages/io.github.drazere.APKLander.xml
 
 %changelog
+* Sat Jan 02 2027 drazere - 0.1.6-1
+- Decode VP9 videos on the graphics chip, with APKLander's version of Waydroid
+- Show when there is a newer release of APKLander's version, and get it
+
 * Sat Jan 02 2027 drazere - 0.1.5-1
 - Let people choose between APKLander's version of Waydroid and the original
 - Draw title bars where the desktop doesn't, as on GNOME

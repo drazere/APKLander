@@ -1,3 +1,11 @@
+apklander (0.1.6-1) unstable; urgency=medium
+
+  * Decode VP9 videos on the graphics chip, with APKLander's version of
+    Waydroid.
+  * Show when there is a newer release of APKLander's version, and get it.
+
+ -- drazere <https://github.com/drazere>  Sat, 02 Jan 2027 11:00:00 +0000
+
 apklander (0.1.5-1) unstable; urgency=medium
 
   * Let people choose between APKLander's version of Waydroid, which has fixes

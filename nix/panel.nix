@@ -8,7 +8,7 @@
 }:
 stdenv.mkDerivation {
   pname = "apklander-settings";
-  version = "0.1.5";
+  version = "0.1.6";
   src = lib.fileset.toSource {
     root = ../panel;
     fileset = ../panel;
