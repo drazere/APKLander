@@ -24,7 +24,7 @@ mod window;
 
 use std::{error::Error, process::ExitCode};
 
-use config::{APP_SETTINGS, Config, FIXED, SETTINGS, VIDEO};
+use config::{APP_SETTINGS, Config, FIXED, SETTINGS, VIDEO, VIDEO_ON_CHIP};
 use dbus::Rest;
 use waydroid::Version;
 
@@ -106,7 +106,7 @@ fn main() -> ExitCode {
         }),
         ["config", key, value] => {
             Config::load().and_then(|mut config| config.set(key, &config::parse(key, value)?)).inspect(|()| {
-                if *key == VIDEO {
+                if *key == VIDEO || *key == VIDEO_ON_CHIP {
                     println!("Apps notice this the next time Android starts. To stop it now: apklander stop");
                 }
             })

@@ -38,6 +38,8 @@ testers.runNixOSTest {
     memorySize = 4096;
   };
   testScript = ''
+    # The daemon has to know the same release as the script.
+    machine.succeed("grep -x \"const FIXES_NUMBER: u32 = $(sed -n 's/^fixes_number=//p' ${../setup}/apklander-setup);\" ${../crates/apklander/src/waydroid.rs}")
     print(machine.succeed("PATH=${lib.makeBinPath tools} ${lib.getExe python3} ${../setup}/test-download 2>&1"))
   '';
 }

@@ -140,7 +140,7 @@ fn wait_for_bridge(start: bool) -> Result<Option<Found>> {
                     }
                     // Someone else on this computer may have wanted something else. Apps also work without it.
                     if let Err(error) =
-                        Config::load().and_then(|config| waydroid::limit_video(config.video_height()))
+                        Config::load().and_then(|config| waydroid::limit_video(config.videos()))
                     {
                         eprintln!("apklander: can't change the video quality of apps: {error}");
                     }

@@ -24,6 +24,7 @@ camera = false
 [performance]
 cores = 4
 video = "1080p"             # or "1440p" or "2160p", from the next start of Android on
+video_on_chip = true        # false: the processor decodes videos, from the next start of Android on
 save_memory = "light"       # or "off", "moderate" or "heavy". With heavy, closed apps may get no messages
 
 [hibernation]
@@ -81,8 +82,12 @@ Turn these apps on again before you remove APKLander, because they stay off othe
 
 ## Videos
 
-Apps can play VP9 videos in up to `1080p`, `1440p` or `2160p` (4K), which `performance.video` sets. The processor decodes
-them, so more takes more of it. Apps notice a change the next time Android starts.
+Apps can play VP9 videos in up to `1080p`, `1440p` or `2160p` (4K), which `performance.video` sets. Apps notice a change the
+next time Android starts.
+
+With [APKLander's version of Waydroid](../README.md#which-waydroid), the graphics chip decodes them if it can, which takes
+little of the processor. Newer chips by Intel and AMD can do it. The processor decodes what the chip can't, and all videos
+in HDR. If videos look wrong or don't play, run `apklander config performance.video_on_chip off` and restart Android.
 
 YouTube's own app only goes above 1080p with [APKLander's version of Waydroid](../README.md#which-waydroid). If it was
 installed before, delete its data once in the panel, because it remembers what it could play.
@@ -91,8 +96,11 @@ installed before, delete its data once in the panel, because it remembers what i
 
 `apklander waydroid` says where Android comes from. `apklander waydroid apklander` changes to APKLander's version of
 Waydroid, and `apklander waydroid original` to the original. Android starts again for that, and apps and their data stay.
-Both have the same Android, so this only downloads 2 MB. If yours is older than the one APKLander's version is for, it's
+Both have the same Android, so this only downloads 37 MB. If yours is older than the one APKLander's version is for, it's
 replaced too, which is a download of up to 1.4 GB.
+
+When there is a newer release of APKLander's version, the panel's page **Waydroid** offers it. So does
+`apklander waydroid apklander`.
 
 This isn't in the file with the settings, because everyone on the computer shares Android.
 

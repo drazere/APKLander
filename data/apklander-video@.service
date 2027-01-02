@@ -1,6 +1,6 @@
-# The daemon starts this when the highest video quality in the settings changes, because only root can change Android's files.
+# The daemon starts this when the settings for videos change, because only root can change Android's files.
 [Unit]
-Description=Let Android apps play videos up to %ip
+Description=Choose the videos that Android apps can play (%i)
 CollectMode=inactive-or-failed
 
 [Service]

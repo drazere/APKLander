@@ -38,12 +38,13 @@ FormCard.FormCardPage {
     Confirm {
         id: confirm
         property string name
-        title: name === ours.name ? qsTr("Change to APKLander's version?") : qsTr("Change to the original Waydroid?")
+        readonly property bool isUpdate: name === Daemon.waydroid
+        title: isUpdate ? qsTr("Update APKLander's version?") : name === ours.name ? qsTr("Change to APKLander's version?") : qsTr("Change to the original Waydroid?")
         subtitle: {
             const text = qsTr("This closes all Android apps and starts Android again. Your apps and their data stay.");
-            return name === ours.name ? text + " " + qsTr("It's a download of 2 MB. If your Android is older than the one this version is for, that one is downloaded too, which is up to 1.4 GB.") : text;
+            return name === ours.name ? text + " " + qsTr("It's a download of 37 MB. If your Android is older than the one this version is for, that one is downloaded too, which is up to 1.4 GB.") : text;
         }
-        action: qsTr("Change")
+        action: isUpdate ? qsTr("Update") : qsTr("Change")
         actionIcon: "view-refresh-symbolic"
         onConfirmed: Daemon.changeWaydroid(name)
         onClosed: page.showCurrent()
@@ -78,7 +79,7 @@ FormCard.FormCardPage {
             id: ours
             name: "apklander"
             text: qsTr("APKLander's version (recommended)")
-            description: qsTr("The same Android, with fixes for sound and videos that stop after a while, dots in dark parts of videos, apps that crash when they play a video, and YouTube's limit of 1080p")
+            description: qsTr("The same Android, with fixes for sound and videos that stop after a while, dots in dark parts of videos, apps that crash when they play a video, and YouTube's limit of 1080p. It can also decode videos on the graphics chip")
         }
         FormCard.FormDelegateSeparator {}
         Choice {
@@ -86,6 +87,21 @@ FormCard.FormCardPage {
             name: "original"
             text: qsTr("Original")
             description: qsTr("Android just as the Waydroid project makes it")
+        }
+        FormCard.FormDelegateSeparator {
+            visible: update.visible
+        }
+        FormCard.FormButtonDelegate {
+            id: update
+            visible: Daemon.hasOldFixes && Daemon.changing === ""
+            enabled: Daemon.state === Daemon.Running
+            text: qsTr("Update APKLander's version…")
+            description: qsTr("There is a newer one than yours")
+            icon.name: "update-none-symbolic"
+            onClicked: {
+                confirm.name = ours.name;
+                confirm.open();
+            }
         }
         FormCard.FormDelegateSeparator {
             visible: progress.visible

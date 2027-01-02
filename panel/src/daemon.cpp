@@ -75,6 +75,7 @@ void Daemon::setState(State state)
             m_android.clear();
             m_problem.clear();
             m_waydroid.clear();
+            m_hasOldFixes = false;
             m_changing.clear();
             Q_EMIT settingsChanged();
             Q_EMIT appsChanged();
@@ -196,6 +197,7 @@ void Daemon::loadStatus()
         m_android = status.value(u"android"_s).toString();
         m_problem = status.value(u"problem"_s).toString();
         m_waydroid = status.value(u"waydroid"_s).toString();
+        m_hasOldFixes = status.value(u"old_fixes"_s).toBool();
         m_changing = status.value(u"changing"_s).toString();
         Q_EMIT statusChanged();
     });

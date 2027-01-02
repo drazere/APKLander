@@ -32,6 +32,8 @@ class Daemon : public QObject
     Q_PROPERTY(QString problem READ problem NOTIFY statusChanged)
     /// Which Waydroid Android comes from, "apklander" or "original". Empty if there is no Android yet.
     Q_PROPERTY(QString waydroid READ waydroid NOTIFY statusChanged)
+    /// Whether there is a newer release of APKLander's version, which `changeWaydroid` gets.
+    Q_PROPERTY(bool hasOldFixes READ hasOldFixes NOTIFY statusChanged)
     /// What is being downloaded or replaced, until the new Android runs: "android", "google-play", "waydroid" or empty.
     Q_PROPERTY(QString changing READ changing NOTIFY statusChanged)
     /// Why the first download of Android failed, or empty.
@@ -76,6 +78,7 @@ public:
     QString android() const { return m_android; }
     QString problem() const { return m_problem; }
     QString waydroid() const { return m_waydroid; }
+    bool hasOldFixes() const { return m_hasOldFixes; }
     QString changing() const { return m_changing; }
     QString downloadProblem() const { return m_downloadProblem; }
     static int cores() { return QThread::idealThreadCount(); }
@@ -100,7 +103,7 @@ public:
     Q_INVOKABLE void startAndroid();
     /// The first download of Android, on request with Google Play. The other argument is like `waydroid`.
     Q_INVOKABLE void download(bool google, const QString &waydroid);
-    /// Replaces Android with that of the other Waydroid, which is called like in `waydroid`.
+    /// Replaces Android with that of the other Waydroid, or of the newest release. They are called like in `waydroid`.
     Q_INVOKABLE void changeWaydroid(const QString &name);
     /// Lets Android sleep now, or also moves its memory to swap.
     Q_INVOKABLE void sleep();
@@ -161,6 +164,7 @@ private:
     QString m_android;
     QString m_problem;
     QString m_waydroid;
+    bool m_hasOldFixes = false;
     QString m_changing;
     QString m_downloadProblem;
     QVariantMap m_extras;

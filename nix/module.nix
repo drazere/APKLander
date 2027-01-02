@@ -164,9 +164,13 @@ in
               ])
               ''
                 The highest quality of VP9 videos in apps. With the original Waydroid, YouTube's own app stops at 1080p
-                either way. More than `1080p` takes more of the processor. Apps notice a change the next time Android
+                either way. More than `1080p` takes more of the processor, unless the graphics chip decodes them. Apps notice a change the next time Android
                 starts.
               '';
+          performance.video_on_chip = setting types.bool ''
+            Whether the graphics chip decodes VP9 videos, if it can. This needs APKLander's version of Waydroid. Apps notice
+            a change the next time Android starts.
+          '';
           performance.save_memory =
             setting
               (types.enum [

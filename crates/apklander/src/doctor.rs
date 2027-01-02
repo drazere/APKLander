@@ -163,6 +163,9 @@ fn version() -> Finding {
             "Version {version} is older than {}.{}, so some things may not work",
             WAYDROID.0, WAYDROID.1
         )),
+        Some(_) if waydroid::has_old_fixes() => note(format!(
+            "Version {version}. There is a newer release of APKLander's fixes: apklander waydroid apklander"
+        )),
         Some(_) => fine(match waydroid::downloaded() {
             Some(Downloaded { version: Version::Apklander, .. }) => {
                 format!("Version {version}, with APKLander's fixes for Android")

@@ -130,9 +130,19 @@ FormCard.FormCardPage {
                 { text: qsTr("2160p (4K)"), value: "2160p" }
             ]
         }
+        FormCard.FormDelegateSeparator {
+            visible: onChip.visible
+        }
+        SettingSwitch {
+            id: onChip
+            text: qsTr("Decode on the graphics chip")
+            description: Daemon.hasOldFixes ? qsTr("First update APKLander's version on the page “Waydroid”") : qsTr("If the chip can't, the processor does it")
+            key: "performance.video_on_chip"
+            visible: Daemon.waydroid !== "original"
+        }
     }
     FormCard.FormSectionText {
-        text: qsTr("This lets apps play VP9 videos above 1080p.") + " " + (Daemon.waydroid === "original" ? qsTr("YouTube's own app still stops at 1080p, unless you choose APKLander's version on the page “Waydroid”.") + " " : "") + qsTr("Apps notice a change the next time Android starts, so stop Android above when it suits you. The processor decodes these videos: 1440p takes about twice as much work as 1080p, and 4K about three times as much. If videos stutter, choose less. Android's decoder can't do 8K.")
+        text: qsTr("This lets apps play VP9 videos above 1080p.") + " " + (Daemon.waydroid === "original" ? qsTr("YouTube's own app still stops at 1080p, unless you choose APKLander's version on the page “Waydroid”.") + " " : "") + qsTr("Apps notice a change the next time Android starts, so stop Android above when it suits you. On the graphics chip, they take little of the processor. Newer chips by Intel and AMD can do it. Turn it off if videos look wrong or don't play. Without it, 1440p takes about twice as much of the processor as 1080p, and 4K about three times as much. 8K doesn't work.")
     }
     FormCard.FormHeader {
         title: qsTr("While no app is open")
@@ -182,6 +192,6 @@ FormCard.FormCardPage {
             : qsTr("Android stays awake, so messages arrive at any time. This takes more memory and battery.")
     }
     FixedNote {
-        keys: ["performance.cores", "performance.video", "hibernation.sleep_after", "hibernation.sleep_on_battery", "hibernation.after", "hibernation.stop_after"]
+        keys: ["performance.cores", "performance.video", "performance.video_on_chip", "hibernation.sleep_after", "hibernation.sleep_on_battery", "hibernation.after", "hibernation.stop_after"]
     }
 }

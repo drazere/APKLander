@@ -10,7 +10,7 @@ use std::{
 
 use toml_edit::{DocumentMut, Item, Table, value};
 
-use crate::{Result, files, launcher::is_package_name};
+use crate::{Result, files, launcher::is_package_name, waydroid::Videos};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -122,6 +122,12 @@ pub const SETTINGS: &[Setting] = &[
         help: "Highest video quality for apps. Android has to restart for this",
     },
     Setting {
+        key: VIDEO_ON_CHIP,
+        kind: Kind::Switch,
+        default: ON,
+        help: "Let the graphics chip decode videos if it can. Android has to restart for this",
+    },
+    Setting {
         key: SAVE_MEMORY,
         kind: Kind::Choice(&["off", "light", "moderate", "heavy"]),
         default: Value::Text(Cow::Borrowed("light")),
@@ -158,6 +164,7 @@ const MINUTES: Kind = Kind::Count { or: "never", min: 0.0, max: 10080.0 };
 
 pub const CORES: &str = "performance.cores";
 pub const VIDEO: &str = "performance.video";
+pub const VIDEO_ON_CHIP: &str = "performance.video_on_chip";
 pub const SAVE_MEMORY: &str = "performance.save_memory";
 pub const SLEEP_AFTER: &str = "hibernation.sleep_after";
 pub const SLEEP_ON_BATTERY: &str = "hibernation.sleep_on_battery";
@@ -230,10 +237,13 @@ impl Config {
         matches!(self.get(key), Ok(Value::Switch(true)))
     }
 
-    /// How high the videos are that apps may play.
-    pub fn video_height(&self) -> u32 {
+    /// Which videos apps may play.
+    pub fn videos(&self) -> Videos {
         let value = self.get(VIDEO).map(|value| value.to_string()).unwrap_or_default();
-        value.trim_end_matches('p').parse().unwrap_or(1080)
+        Videos {
+            height: value.trim_end_matches('p').parse().unwrap_or(1080),
+            on_chip: self.is_on(VIDEO_ON_CHIP),
+        }
     }
 
     /// The apps for which this is turned off.
@@ -517,11 +527,13 @@ mod tests {
     }
 
     #[test]
-    fn knows_the_height_of_videos() {
-        assert_eq!(config("").video_height(), 1080);
-        assert_eq!(config("[performance]\nvideo = \"2160p\"").video_height(), 2160);
+    fn knows_which_videos_apps_may_play() {
+        assert!(config("").videos().on_chip);
+        assert!(!config("[performance]\nvideo_on_chip = false").videos().on_chip);
+        assert_eq!(config("").videos().height, 1080);
+        assert_eq!(config("[performance]\nvideo = \"2160p\"").videos().height, 2160);
         // Android's decoder can't do more.
-        assert_eq!(config("[performance]\nvideo = \"4320p\"").video_height(), 1080);
+        assert_eq!(config("[performance]\nvideo = \"4320p\"").videos().height, 1080);
     }
 
     #[test]

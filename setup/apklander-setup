@@ -7,14 +7,16 @@
 #   apklander-setup update         Like "install", if that was done before, and with the same ARM translator
 #   apklander-setup remove
 #   apklander-setup cores NUMBER   Limit Android to so many CPU cores until it stops. 0 means all of them
-#   apklander-setup video HEIGHT   Let apps play videos up to 1080p, 1440p or 2160p. Android has to restart for this
+#   apklander-setup video HEIGHT[-processor]
+#                                  Let apps play videos up to 1080p, 1440p or 2160p. With "-processor", the graphics chip
+#                                  doesn't decode them. Android has to restart for this
 #   apklander-setup hibernate      Move the memory of the sleeping Android to swap
 #
 # "install", "update", "remove" and "video" only change these, and only if needed:
 #   - files in /var/lib/waydroid/overlay, which Waydroid shows inside Android. It keeps a list of its files in
 #     /var/lib/waydroid/apklander-files
-#   - a line about memory in /var/lib/waydroid/waydroid.cfg, and with an ARM translator, the lines about ARM. Waydroid then
-#     has to apply them, which "waydroid upgrade --offline" does. That restarts Android if it's running, so "update"
+#   - a line about memory in /var/lib/waydroid/waydroid.cfg, with an ARM translator the lines about ARM, and with the decoder
+#     for graphics chips two lines about decoders. Waydroid then has to apply them, which "waydroid upgrade --offline" does. That restarts Android if it's running, so "update"
 #     leaves it for the next time in that case
 #   - with "remove", the addresses of Waydroid's lists of Android versions in the same file, if "download" has changed them
 #
@@ -52,8 +54,8 @@ progress=/run/apklander/download
 mirrors='excellmedia zenlayer deac-fra cytranet sinalbr'
 
 # The fixed files of APKLander's version.
-fixes_number=2
-fixes_sha256=1fd0beb72f7c54ce02c8dd90661a0fbba4c9db435655d2ded450e9f47e403d39
+fixes_number=3
+fixes_sha256=d0f61ad65b6a19ddf6887070759883b3b041845c3a3a3ef0dc0c094f548416f3
 fixes_url=https://github.com/drazere/waydroid/releases/download/apklander-$fixes_number/waydroid-apklander-$fixes_number.zip
 fixes=/var/cache/apklander/waydroid-$fixes_number
 # Inside Android. It says which versions of Android the fixed files there are for, and which files those are.
@@ -71,6 +73,17 @@ video_limit=vendor/etc/media_codecs_shaping.xml
 # that is open while there is enough memory. Without the rule, it looks at how long programs have to wait for memory.
 memory_keys='^ro[.]lmk[.]use_minfree_levels[[:space:]]*='
 memory_property='ro.lmk.use_minfree_levels = false'
+
+# APKLander's version of Waydroid can decode VP9 videos on the graphics chip. The decoder for that is of Android's newer
+# kind, which Waydroid turns off. The second line keeps Android's older decoders ahead of the other newer ones, because
+# APKLander's version has fixes for those.
+chip_service=vendor/bin/hw/android.hardware.media.c2-ffmpeg-service
+chip_decoder=c2.ffmpeg.vp9.decoder
+chip_keys='^debug[.]stagefright[.](ccodec|omx_default_rank[.]sw-other)[[:space:]]*='
+chip_properties='debug.stagefright.ccodec = 4
+debug.stagefright.omx_default_rank.sw-other = 256'
+# Without that decoder, only the same lines go, and not what someone else has set.
+chip_leftovers='^debug[.]stagefright[.](ccodec[[:space:]]*=[[:space:]]*4|omx_default_rank[.]sw-other[[:space:]]*=[[:space:]]*256)$'
 
 arm_keys='^ro[.](product[.]cpu[.]abilist(32|64)?|dalvik[.]vm[.](native[.]bridge|isa[.]arm(64)?))[[:space:]]*='
 arm_properties='ro.product.cpu.abilist = x86_64,x86,arm64-v8a,armeabi-v7a,armeabi
@@ -518,13 +531,25 @@ vp9_decoder() {
   esac
 }
 
+has_chip_decoder() {
+  case " ${files[*]} " in *" $chip_service "*) ;; *) return 1 ;; esac
+}
+
+# Whether the limit for videos that is there is for the decoders that Android has now.
+video_limit_fits() {
+  local for_chip=
+  grep -qsxF "$video_limit" "$list" && grep -qsF "\"$(vp9_decoder)\"" "$overlay/$video_limit" || return 1
+  if grep -qF "\"$chip_decoder\"" "$overlay/$video_limit"; then for_chip=1; fi
+  if has_chip_decoder; then [ -n "$for_chip" ]; else [ -z "$for_chip" ]; fi
+}
+
 # Apps ask Android which videos it can play. For VP9, which is what YouTube uses above 1080p, it says 2048x2048 at most.
 # The decoder itself was built for up to 4096x3072, so more than that never works. The blocks have 16x16 pixels, and
-# their number per second is enough for 60 pictures.
-limit_video() { # $1: height
-  local size blocks speed decoder
-  case $1 in
-  1080) ;;
+# their number per second is enough for 60 pictures. Graphics chips can also do 4K upright.
+limit_video() { # $1: height, and "-processor" if the graphics chip shouldn't decode videos
+  local height=${1%-processor} how='' size blocks speed decoder
+  case $height in
+  1080) size=2048x2048 blocks=16384 speed=500000 ;;
   1440) size=2560x2560 blocks=25600 speed=1000000 ;;
   2160) size=4096x3072 blocks=49152 speed=2300000 ;;
   *) usage 2 ;;
@@ -532,11 +557,16 @@ limit_video() { # $1: height
   [ -s "$list" ] || fail "APKLander isn't set up in Android yet"
   mapfile -t files < <(grep -vxF "$video_limit" "$list")
   decoder=$(vp9_decoder)
-  if [ "$1" != 1080 ]; then
+  if has_chip_decoder; then
+    how=' chip'
+    [ "$1" = "$height" ] || how=' processor'
+  fi
+  # The lists that come with Android are for 1080p already.
+  if [ "$height" != 1080 ] || [ "$how" = ' processor' ]; then
     # The daemon looks for the first comment.
     cat >"$tmp/video.xml" <<EOF
 <?xml version="1.0" encoding="utf-8" ?>
-<!-- apklander-video $1 -->
+<!-- apklander-video $height$how -->
 <MediaCodecs>
     <Decoders>
         <MediaCodec name="$decoder" type="video/x-vnd.on2.vp9" update="true">
@@ -544,12 +574,30 @@ limit_video() { # $1: height
             <Limit name="block-count" range="1-$blocks" />
             <Limit name="blocks-per-second" range="1-$speed" />
         </MediaCodec>
+$(chip_limit "$height" "$how")
     </Decoders>
 </MediaCodecs>
 EOF
+    sed -i '/^$/d' "$tmp/video.xml"
     put 644 "$tmp/video.xml" "$video_limit"
   fi
   finish_files
+}
+
+chip_limit() { # $1: height, $2: what "limit_video" found out about the decoder for graphics chips
+  local start="        <MediaCodec name=\"$chip_decoder\" type=\"video/x-vnd.on2.vp9\" update=\"true\""
+  local size=$size blocks=$blocks speed=$speed
+  if [ "$1" = 2160 ]; then size=4096x4096 blocks=65536 speed=4000000; fi
+  case $2 in
+  *processor) echo "$start enabled=\"false\" />" ;;
+  *chip)
+    echo "$start>
+            <Limit name=\"size\" min=\"2x2\" max=\"$size\" />
+            <Limit name=\"block-count\" range=\"1-$blocks\" />
+            <Limit name=\"blocks-per-second\" range=\"1-$speed\" />
+        </MediaCodec>"
+    ;;
+  esac
 }
 
 # Linux brings the memory back by itself as soon as Android uses it.
@@ -649,7 +697,7 @@ if [ "$command" != remove ]; then
   put 644 "$bridge/vintf.xml" vendor/etc/vintf/manifest/apklander.xml
   ! has_fixes || put_fixes
   # If this is for the decoder of the other version, the daemon makes a new one before it starts Android.
-  if grep -qsxF "$video_limit" "$list" && grep -qsF "\"$(vp9_decoder)\"" "$overlay/$video_limit"; then
+  if video_limit_fits; then
     files+=("$video_limit")
   fi
   [ -z "$translator" ] || put_translator "$translator"
@@ -661,6 +709,11 @@ fi
 finish_files
 keys=$memory_keys properties=
 [ "$command" = remove ] || properties=$memory_property
+if has_chip_decoder; then
+  keys+="|$chip_keys" properties+=$'\n'$chip_properties
+else
+  keys+="|$chip_leftovers"
+fi
 if [ -n "$translator" ]; then
   keys+="|$arm_keys" properties+=$'\n'$arm_properties
 elif [ -n "$had_translator" ] && [ -z "$keep_translator" ]; then

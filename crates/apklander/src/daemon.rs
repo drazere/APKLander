@@ -23,7 +23,8 @@ use crate::{
     bridge::Bridge,
     config::{
         self, CLIPBOARD, CORES, Config, DARK_MODE, FIXED, HIBERNATE_AFTER, NOTIFICATIONS, RIGHT_CLICK,
-        SAVE_MEMORY, SETTINGS, SLEEP_AFTER, SLEEP_ON_BATTERY, STOP_AFTER, SYSTEM_APPS, VIDEO, Value,
+        SAVE_MEMORY, SETTINGS, SLEEP_AFTER, SLEEP_ON_BATTERY, STOP_AFTER, SYSTEM_APPS, VIDEO, VIDEO_ON_CHIP,
+        Value,
     },
     dbus::{self, AppInfo, Command, Commands, DescribedFile, Reply, Rest, Status, Work},
     desktop::{self, Setting},
@@ -517,7 +518,7 @@ impl Daemon {
         let answer = match (&self.android, waydroid::downloaded(), waydroid::check_replaceable()) {
             (Android::Downloading, ..) => Err(DOWNLOADING.into()),
             (_, None, _) => Err(NOT_DOWNLOADED.into()),
-            (_, Some(downloaded), _) if downloaded.version == version => Ok(()),
+            (_, Some(downloaded), _) if downloaded.version == version && !waydroid::has_old_fixes() => Ok(()),
             (_, _, Err(problem)) => Err(problem.to_string()),
             // Another thread is busy with it, and would start it again in the middle of this.
             (Android::Starting, ..) => {
@@ -692,7 +693,7 @@ impl Daemon {
                 self.apply_settings();
                 if key == CORES && result.is_ok() {
                     self.limit_cores(Some(reply));
-                } else if key == VIDEO && result.is_ok() {
+                } else if (key == VIDEO || key == VIDEO_ON_CHIP) && result.is_ok() {
                     self.limit_video(Some(reply));
                 } else {
                     let _ = reply.try_send(result);
@@ -807,7 +808,7 @@ impl Daemon {
     }
 
     fn limit_video(&self, reply: Option<Reply<()>>) {
-        let _ = self.limiter.send((Limit::Video(self.config.video_height()), reply));
+        let _ = self.limiter.send((Limit::Video(self.config.videos()), reply));
     }
 
     /// Whether apps are dark. Unknown until the desktop has answered.

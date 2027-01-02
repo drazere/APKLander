@@ -26,6 +26,13 @@ const BRIDGE_SERVICE: &str = "/var/lib/waydroid/overlay/system/etc/init/apklande
 /// Where `apklander-setup` puts the limit for videos, unless it's the one that Android has by itself.
 const VIDEO_LIMIT: &str = "/var/lib/waydroid/overlay/vendor/etc/media_codecs_shaping.xml";
 
+/// Decodes videos on the graphics chip. Only APKLander's version of Waydroid has it.
+const CHIP_SERVICE: &str = "/var/lib/waydroid/overlay/vendor/bin/hw/android.hardware.media.c2-ffmpeg-service";
+
+/// The newest release of APKLander's version of Waydroid, like in `apklander-setup`.
+const FIXES_NUMBER: u32 = 3;
+const FIXES_LISTS: &str = "https://drazere.github.io/waydroid/";
+
 /// The name of Waydroid's service on the system bus.
 const SERVICE: &str = "id.waydro.Container";
 
@@ -122,13 +129,27 @@ pub fn downloaded() -> Option<Downloaded> {
     is_downloaded().then(|| which(&fs::read_to_string("/var/lib/waydroid/waydroid.cfg").unwrap_or_default()))
 }
 
+/// Whether this is an older release of APKLander's version of Waydroid. Only a download brings the newest one.
+pub fn has_old_fixes() -> bool {
+    is_downloaded() && are_old(&fs::read_to_string("/var/lib/waydroid/waydroid.cfg").unwrap_or_default())
+}
+
+fn are_old(config: &str) -> bool {
+    let number = list_of(config).strip_prefix(FIXES_LISTS).and_then(|rest| rest.split_once('/'));
+    number.and_then(|(number, _)| number.parse::<u32>().ok()).is_some_and(|number| number < FIXES_NUMBER)
+}
+
 /// Waydroid remembers the list that Android came from. `apklander-setup` also looks at that.
-fn which(config: &str) -> Downloaded {
+fn list_of(config: &str) -> &str {
     let list =
         config.lines().find_map(|line| line.strip_prefix("system_ota")?.trim_start().strip_prefix('='));
-    let list = list.unwrap_or_default().trim();
+    list.unwrap_or_default().trim()
+}
+
+fn which(config: &str) -> Downloaded {
+    let list = list_of(config);
     Downloaded {
-        version: match list.starts_with("https://drazere.github.io/waydroid/") {
+        version: match list.starts_with(FIXES_LISTS) {
             true => Version::Apklander,
             false => Version::Original,
         },
@@ -466,8 +487,15 @@ pub fn cores() -> usize {
 pub enum Limit {
     /// 0 means all of them.
     Cores(usize),
-    /// The height of videos.
-    Video(u32),
+    Video(Videos),
+}
+
+/// Which videos apps may play.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Videos {
+    pub height: u32,
+    /// Whether the graphics chip decodes them, if Android can do that.
+    pub on_chip: bool,
 }
 
 /// A thread that sets limits in the order it was asked to.
@@ -479,7 +507,7 @@ pub fn limiter() -> mpsc::Sender<(Limit, Option<Reply<()>>)> {
                 Limit::Cores(cores) => {
                     limit_cores(cores).map_err(|error| format!("Can't limit Android's CPU cores: {error}"))
                 }
-                Limit::Video(height) => limit_video(height)
+                Limit::Video(videos) => limit_video(videos)
                     .map_err(|error| format!("Can't change the video quality of apps: {error}")),
             };
             if let Err(error) = &result {
@@ -496,14 +524,16 @@ pub fn limiter() -> mpsc::Sender<(Limit, Option<Reply<()>>)> {
 
 /// Android only sees this when it starts. Before our part is in Android there is nothing to do, because each start of
 /// Android asks for this again.
-pub fn limit_video(height: u32) -> Result<()> {
-    if !Path::new(BRIDGE_SERVICE).exists() || video_limit() == height {
+pub fn limit_video(videos: Videos) -> Result<()> {
+    let wanted = video_marker(videos, Path::new(CHIP_SERVICE).exists());
+    if !Path::new(BRIDGE_SERVICE).exists() || video_limit() == wanted {
         return Ok(());
     }
-    let unit = format!("apklander-video@{height}.service");
+    let how = if videos.on_chip { "" } else { "-processor" };
+    let unit = format!("apklander-video@{}{how}.service", videos.height);
     start_service(&unit, "apklander-video@.service", true)?;
     for _ in 0..50 {
-        if video_limit() == height {
+        if video_limit() == wanted {
             return Ok(());
         }
         thread::sleep(Duration::from_millis(100));
@@ -511,10 +541,21 @@ pub fn limit_video(height: u32) -> Result<()> {
     Err(format!("{unit} didn't work. Its messages are in the system log").into())
 }
 
-fn video_limit() -> u32 {
+/// What `apklander-setup` writes down about the limit that is there.
+fn video_limit() -> String {
     let file = fs::read_to_string(VIDEO_LIMIT).unwrap_or_default();
-    let height = file.split_once("<!-- apklander-video ").and_then(|(_, rest)| rest.split_once(' '));
-    height.and_then(|(height, _)| height.parse().ok()).unwrap_or(1080)
+    let marker = file.split_once("<!-- apklander-video ").and_then(|(_, rest)| rest.split_once(" -->"));
+    marker.map_or("1080", |(marker, _)| marker).to_owned()
+}
+
+/// What it should write down. 1080p is what Android has by itself.
+fn video_marker(videos: Videos, has_chip_decoder: bool) -> String {
+    match (videos, has_chip_decoder) {
+        (Videos { height, on_chip: false }, true) => format!("{height} processor"),
+        (Videos { height: 1080, .. }, _) => "1080".into(),
+        (Videos { height, .. }, true) => format!("{height} chip"),
+        (Videos { height, .. }, false) => height.to_string(),
+    }
 }
 
 /// Only root can do this, so it's a small service of its own. The desktop may ask for a password.
@@ -684,6 +725,28 @@ mod tests {
         // With images of the computer's own.
         assert_eq!(config("None"), is(Version::Original, false));
         assert_eq!(which(""), is(Version::Original, false));
+    }
+
+    #[test]
+    fn knows_old_fixes() {
+        let old = |list: &str| are_old(&format!("[waydroid]\nsystem_ota = {list}/GAPPS.json\n"));
+        assert!(old("https://drazere.github.io/waydroid/2/system/lineage/waydroid_x86_64"));
+        assert!(!old(&format!("{FIXES_LISTS}{FIXES_NUMBER}/system/lineage/waydroid_x86_64")));
+        assert!(!old("https://ota.waydro.id/system/lineage/waydroid_x86_64"));
+        assert!(!are_old(""));
+    }
+
+    #[test]
+    fn knows_the_limit_for_videos() {
+        let marker = |height, on_chip, has_decoder| video_marker(Videos { height, on_chip }, has_decoder);
+        assert_eq!(marker(1080, true, true), "1080");
+        assert_eq!(marker(1080, false, true), "1080 processor");
+        assert_eq!(marker(2160, true, true), "2160 chip");
+        assert_eq!(marker(2160, false, true), "2160 processor");
+        // Without that decoder, it makes no difference.
+        assert_eq!(marker(1080, false, false), "1080");
+        assert_eq!(marker(1440, true, false), "1440");
+        assert_eq!(marker(1440, false, false), "1440");
     }
 
     #[test]

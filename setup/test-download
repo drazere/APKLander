@@ -21,6 +21,7 @@ import threading
 import time
 import zipfile
 from pathlib import Path
+from xml.etree import ElementTree
 
 SCRIPT = Path(os.environ.get("APKLANDER_SETUP", Path(__file__).with_name("apklander-setup")))
 WAYDROID = Path("/var/lib/waydroid")
@@ -56,8 +57,11 @@ sed -n '/^.properties.$/,$ s/ = /=/p' waydroid.cfg > waydroid_base.prop
 FIXES = {
     "system/lib64/libstagefright.so": 0o644,
     "vendor/bin/limit_pid_max.sh": 0o755,
+    "vendor/bin/hw/android.hardware.media.c2-ffmpeg-service": 0o755,
     "vendor/etc/media_codecs_google_video.xml": 0o644,
 }
+# What makes Android use the decoder for graphics chips, which is one of these files.
+DECODER = ["debug.stagefright.ccodec = 4", "debug.stagefright.omx_default_rank.sw-other = 256"]
 
 
 def image(kind, size):
@@ -208,6 +212,10 @@ def check_fixes(are_there):
             assert file.read_text() == f"fixed {name}" and file.stat().st_mode & 0o777 == mode, name
     assert (OVERLAY / "system/etc/apklander/waydroid").exists() == are_there
     assert (OVERLAY / "system/etc/init/apklander.rc").exists()
+    config = (WAYDROID / "waydroid.cfg").read_text().splitlines()
+    applied = (WAYDROID / "waydroid_base.prop").read_text().splitlines()
+    for line in DECODER:
+        assert config.count(line) == applied.count(line.replace(" = ", "=")) == are_there, config
 
 
 def test_fastest():
@@ -378,7 +386,11 @@ def test_switching():
     servers.run("video", "2160")
     check_fixes(False)
     limit = OVERLAY / "vendor/etc/media_codecs_shaping.xml"
-    assert '"OMX.google.vp9.decoder"' in limit.read_text()
+    assert '"OMX.google.vp9.decoder"' in limit.read_text() and "ffmpeg" not in limit.read_text()
+    assert "<!-- apklander-video 2160 -->" in limit.read_text()
+    servers.run("video", "1080-processor")
+    assert not limit.exists()
+    servers.run("video", "2160")
     servers.starts.clear()
     servers.lists = 0
 
@@ -390,9 +402,20 @@ def test_switching():
     # The daemon makes the new one.
     assert not limit.exists()
     servers.run("video", "2160")
-    assert '"OMX.google.vpx.decoder"' in limit.read_text()
+    assert '"OMX.google.vpx.decoder"' in limit.read_text() and 'max="4096x4096"' in limit.read_text()
+    assert "<!-- apklander-video 2160 chip -->" in limit.read_text()
+    ElementTree.parse(limit)
     servers.run("update")
     assert limit.exists()
+    # Off, the decoder for graphics chips isn't there for apps, whatever the quality is.
+    for height in "1080", "2160":
+        servers.run("video", f"{height}-processor")
+        assert f"<!-- apklander-video {height} processor -->" in limit.read_text()
+        decoders = {codec.get("name"): codec.get("enabled") for codec in ElementTree.parse(limit).iter("MediaCodec")}
+        assert decoders == {"OMX.google.vpx.decoder": None, "c2.ffmpeg.vp9.decoder": "false"}, decoders
+    servers.run("video", "1080")
+    assert not limit.exists()
+    servers.run("video", "2160")
 
     # It stays like that if nobody says which version it should be.
     servers.download("gapps")

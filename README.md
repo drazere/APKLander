@@ -36,7 +36,8 @@ layout and media keys. Apps made only for ARM phones run too, through a translat
 - Android sleeps when you don't use it, and wakes up when an app opens. You choose how soon
 - The memory of each app, with a button to end it, and three levels of taking back memory that Android doesn't use
 - Apps that came with Android and have no use on a computer, like Android Auto, can be turned off
-- How many CPU cores Android may use, and whether apps may play VP9 videos in up to 4K
+- How many CPU cores Android may use, and whether apps may play VP9 videos in up to 4K. Newer graphics chips by Intel and
+  AMD decode them
 - Android from [APKLander's version of Waydroid](#which-waydroid), which has fixes for sound and videos, or from the original
 
 ## Requirements and limits
@@ -146,9 +147,11 @@ Waydroid itself comes from your distribution. You can choose where the Android i
 | `original` | Android as the Waydroid project makes it |
 
 The fixes are for sound and videos that stop after a while, dots in dark parts of videos, apps that crash when they play a
-video, and YouTube's limit of 1080p. The one for sound that stops needs Linux 6.14 or newer.
+video, and YouTube's limit of 1080p. The one for sound that stops needs Linux 6.14 or newer. APKLander's version can also
+decode VP9 videos, like YouTube's, on the graphics chip. In 4K, that takes a fraction of the work.
 
-If you had Android before APKLander 0.1.5, you still have the original. To change it, use the panel's page **Waydroid**, or:
+If you had Android before APKLander 0.1.5, you still have the original. To change it, or to get a newer release of
+APKLander's version, use the panel's page **Waydroid**, or:
 
 ```sh
 apklander waydroid apklander

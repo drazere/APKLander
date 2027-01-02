@@ -305,7 +305,8 @@ impl Service {
     /// "android" is "stopped", "starting", "running", "missing" if it was never downloaded, or "downloading", also while
     /// it's being replaced with another one. "problem" is a text for people, or empty. "waydroid" says which Waydroid
     /// Android comes from, like in `Download`, and is empty if there is none. "changing" is what is being downloaded or
-    /// replaced, until the new Android runs: the name that `InstallProgress` has for it, or empty.
+    /// replaced, until the new Android runs: the name that `InstallProgress` has for it, or empty. With "old_fixes",
+    /// there is a newer release of APKLander's version of Waydroid, and `ChangeWaydroid` gets it.
     async fn status(&self) -> fdo::Result<Dictionary> {
         let Status { android, problem, changing } = self.ask(|reply| Command::Status { reply }).await?;
         let waydroid = waydroid::downloaded().map_or("", |downloaded| downloaded.version.name());
@@ -314,6 +315,7 @@ impl Service {
             ("problem", problem.into()),
             ("waydroid", waydroid.into()),
             ("changing", changing.into()),
+            ("old_fixes", waydroid::has_old_fixes().into()),
         ]))
     }
 
@@ -330,7 +332,7 @@ impl Service {
         self.ask(|reply| Command::Download { version, google, reply }).await
     }
 
-    /// Changes to the other Waydroid, which is "apklander" or "original". That closes all apps and starts Android again.
+    /// Changes to the other Waydroid, which is "apklander" or "original", or to the newest "apklander". That closes all apps and starts Android again.
     /// Apps and their data stay. `InstallProgress` has the name "waydroid" for this, and there is only any if the two
     /// have a different Android.
     async fn change_waydroid(&self, name: String) -> fdo::Result<()> {
@@ -594,10 +596,14 @@ pub fn download(google: bool, version: Version) -> Result<()> {
 pub fn change_version(version: Version) -> Result<()> {
     let name = describe_version(version);
     if waydroid::downloaded().is_some_and(|downloaded| downloaded.version == version) {
-        println!("Android already comes from {name}");
-        return Ok(());
+        if !waydroid::has_old_fixes() {
+            println!("Android already comes from {name}");
+            return Ok(());
+        }
+        println!("Updating {name}. Android starts again for that…");
+    } else {
+        println!("Changing to {name}. Android starts again for that…");
     }
-    println!("Changing to {name}. Android starts again for that…");
     with_progress(|| ask("ChangeWaydroid", &version.name()).map(drop))
 }
 
