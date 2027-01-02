@@ -52,8 +52,8 @@ progress=/run/apklander/download
 mirrors='excellmedia zenlayer deac-fra cytranet sinalbr'
 
 # The fixed files of APKLander's version.
-fixes_number=1
-fixes_sha256=9321bf0a74eaf0195fae24d580f227a580b850821c1cb685255c5afda409034f
+fixes_number=2
+fixes_sha256=1fd0beb72f7c54ce02c8dd90661a0fbba4c9db435655d2ded450e9f47e403d39
 fixes_url=https://github.com/drazere/waydroid/releases/download/apklander-$fixes_number/waydroid-apklander-$fixes_number.zip
 fixes=/var/cache/apklander/waydroid-$fixes_number
 # Inside Android. It says which versions of Android the fixed files there are for, and which files those are.

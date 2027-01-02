@@ -26,9 +26,11 @@ SCRIPT = Path(os.environ.get("APKLANDER_SETUP", Path(__file__).with_name("apklan
 WAYDROID = Path("/var/lib/waydroid")
 DATES = {"system": 1790000002, "vendor": 1790000001}
 ORIGINAL = "https://ota.waydro.id"
-OURS = "https://drazere.github.io/waydroid/1"
+# The release of APKLander's version of Waydroid that the script downloads.
+NUMBER = re.search("(?m)^fixes_number=(.*)", SCRIPT.read_text())[1]
+OURS = f"https://drazere.github.io/waydroid/{NUMBER}"
 OVERLAY = WAYDROID / "overlay"
-CACHE = Path("/var/cache/apklander/waydroid-1")
+CACHE = Path(f"/var/cache/apklander/waydroid-{NUMBER}")
 SLOW, FAST = 200_000, 6_000_000
 
 FAKE_CURL = """#!/bin/sh
@@ -71,7 +73,7 @@ def fixes():
     """The file with the fixes, like in the releases of github.com/drazere/waydroid."""
     file = io.BytesIO()
     with zipfile.ZipFile(file, "w") as archive:
-        folder = "waydroid-apklander-1"
+        folder = f"waydroid-apklander-{NUMBER}"
         archive.writestr(f"{folder}/versions", "".join(f"{kind}_datetime {DATES[kind]} {kind}.zip\n" for kind in DATES))
         for name in FIXES:
             archive.writestr(f"{folder}/{name}", f"fixed {name}")
@@ -107,9 +109,10 @@ class Servers:
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
 
     def serve(self, request):
-        if request.path == "/github.com/drazere/waydroid/releases/download/apklander-1/waydroid-apklander-1.zip":
+        release = f"apklander-{NUMBER}/waydroid-apklander-{NUMBER}.zip"
+        if request.path == f"/github.com/drazere/waydroid/releases/download/{release}":
             return self.reply(request, 200, self.fixes)
-        if request.path.startswith(("/ota.waydro.id/", "/drazere.github.io/waydroid/1/")):
+        if request.path.startswith(("/ota.waydro.id/", f"/drazere.github.io/waydroid/{NUMBER}/")):
             self.lists += 1
             kind = "system" if "/system/" in request.path else "vendor"
             file = self.images[kind][1]
@@ -460,6 +463,29 @@ def test_fixes_stay():
     assert "stays without them" in servers.run("update")
     check_fixes(False)
     assert translator.exists()
+
+
+def test_newer_fixes():
+    """A newer release of the fixed files only comes with the next download. Until then, the older ones stay."""
+    servers = Servers(3_000_000)
+    servers.rates = {"default": FAST}
+    servers.download("gapps")
+    # As if this was the release before, which had one more file.
+    (CACHE / "vendor/etc/older.xml").write_text("older")
+    servers.run("install")
+    CACHE.rename(CACHE.with_name("waydroid-0"))
+    config = WAYDROID / "waydroid.cfg"
+    config.write_text(config.read_text().replace(f"/waydroid/{NUMBER}/", "/waydroid/0/"))
+    servers.starts.clear()
+    servers.run("update")
+    check_fixes(True)
+    assert (OVERLAY / "vendor/etc/older.xml").exists()
+
+    servers.download("apklander-gapps")
+    assert not servers.starts, servers.starts
+    check_config(OURS)
+    check_fixes(True)
+    assert not (OVERLAY / "vendor/etc/older.xml").exists()
 
 
 def test_newer():
